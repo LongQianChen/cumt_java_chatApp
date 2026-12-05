@@ -27,6 +27,11 @@ public final class ConfigTest {
                     "默认地址与端口");
             require(defaults.localHost().equals("172.16.1.11"), "默认客户端本地地址");
             require(defaults.profile().equals("default"), "默认 profile");
+            require(!defaults.autoLocal(), "普通客户端默认手动连接");
+            AppConfig automatic = AppConfig.parse(new String[]{"client-auto"}, root);
+            require(automatic.mode() == AppConfig.Mode.CLIENT && automatic.autoLocal()
+                    && automatic.host().equals(defaults.host()) && automatic.port() == defaults.port(),
+                    "一键客户端使用配置文件中的服务端端点和自动分配模式");
             require(defaults.dataRoot().equals(root.resolve("data/client")), "资料目录固定在应用目录");
             AppConfig serverDefaults = AppConfig.parse(new String[]{"server"}, root);
             require(serverDefaults.localHost().isEmpty(), "服务端不使用客户端本地地址");
@@ -58,6 +63,8 @@ public final class ConfigTest {
             expectInvalid(root, "client", "--port", "1.5");
             expectInvalid(root, "client", "--profile", "../outside");
             expectInvalid(root, "server", "--profile", "demo");
+            expectInvalid(root, "client-auto", "--profile", "demo");
+            expectInvalid(root, "client-auto", "--local-host", "172.16.1.12");
             expectInvalid(root, "client", "--host", "127.0.0.1", "--host", "127.0.0.2");
             expectInvalid(root, "client", "--unknown", "value");
             expectInvalid(root, "client", "--port");

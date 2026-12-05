@@ -80,12 +80,15 @@ public final class HistoryStore implements AutoCloseable {
         FileLock acquired;
         try {
             acquired = lockChannel.tryLock();
-            if (acquired == null) {
-                throw new IOException("该 profile 已由其他客户端使用：" + profile);
-            }
-        } catch (IOException | OverlappingFileLockException failure) {
+        } catch (OverlappingFileLockException occupied) {
+            acquired = null;
+        } catch (IOException failure) {
             lockChannel.close();
             throw new IOException("无法独占该 profile：" + profile, failure);
+        }
+        if (acquired == null) {
+            lockChannel.close();
+            throw new ProfileInUseException(profile);
         }
         fileLock = acquired;
         executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -98,6 +101,12 @@ public final class HistoryStore implements AutoCloseable {
 
     public Path directory() {
         return directory;
+    }
+
+    public static final class ProfileInUseException extends IOException {
+        private ProfileInUseException(String profile) {
+            super("该 profile 已由其他客户端使用：" + profile);
+        }
     }
 
     public String nickname() {

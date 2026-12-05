@@ -97,6 +97,7 @@ public final class MainFrame extends JFrame {
     private volatile long generation;
     private boolean loading = true;
     private boolean preparing;
+    private boolean fixedConnectionParameters;
     private volatile boolean closing;
     private boolean composing;
     private long lastCompositionCommit;
@@ -341,6 +342,13 @@ public final class MainFrame extends JFrame {
         }
     }
 
+    public void connectWithAssignedParameters() {
+        requireEdt();
+        fixedConnectionParameters = true;
+        connect();
+        refreshControls();
+    }
+
     private void connect() {
         String localHost;
         String host;
@@ -573,7 +581,8 @@ public final class MainFrame extends JFrame {
     }
 
     private void refreshControls() {
-        boolean editable = !closing && !loading && !preparing && state == ChatConnection.State.DISCONNECTED;
+        boolean editable = !fixedConnectionParameters && !closing && !loading && !preparing
+                && state == ChatConnection.State.DISCONNECTED;
         localHostField.setEnabled(editable);
         hostField.setEnabled(editable);
         portField.setEnabled(editable);

@@ -6,6 +6,10 @@ if not exist "%~dp0..\dist\chat.jar" (
     call "%~dp0build.cmd"
     if errorlevel 1 exit /b 1
 )
+if "%~1"=="--auto" (
+    "%CHAT_JAVA%" -Dfile.encoding=UTF-8 -jar "%~dp0..\dist\chat.jar" client-auto
+    exit /b !errorlevel!
+)
 if "%~1"=="" (
     "%CHAT_JAVA%" -Dfile.encoding=UTF-8 -jar "%~dp0..\dist\chat.jar" client --profile default
     exit /b !errorlevel!

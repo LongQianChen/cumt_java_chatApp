@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
-public record AppConfig(Mode mode, String localHost, String host, int port, String profile,
+public record AppConfig(Mode mode, String localHost, String host, int port, String profile, boolean autoLocal,
                         Path applicationRoot, Path configFile) {
     public enum Mode { SERVER, CLIENT }
 
@@ -28,11 +28,15 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
         if (arguments.length == 0) {
             throw new IllegalArgumentException(usage());
         }
+        boolean autoLocal = arguments[0].equals("client-auto");
         Mode mode = switch (arguments[0]) {
             case "server" -> Mode.SERVER;
-            case "client" -> Mode.CLIENT;
-            default -> throw new IllegalArgumentException("启动模式须为 server 或 client。" + usage());
+            case "client", "client-auto" -> Mode.CLIENT;
+            default -> throw new IllegalArgumentException("启动模式须为 server、client 或 client-auto。" + usage());
         };
+        if (autoLocal && arguments.length != 1) {
+            throw new IllegalArgumentException("client-auto 使用内置地址分配，无需提供参数");
+        }
         Map<String, String> options = new LinkedHashMap<>();
         for (int index = 1; index < arguments.length; index += 2) {
             String key = arguments[index];
@@ -91,7 +95,7 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
         Validation.port(port);
         String profile = mode == Mode.CLIENT
                 ? Validation.profile(options.getOrDefault("--profile", "default")) : "";
-        return new AppConfig(mode, localHost, host, port, profile, applicationRoot, configFile);
+        return new AppConfig(mode, localHost, host, port, profile, autoLocal, applicationRoot, configFile);
     }
 
     public Path dataRoot() {
@@ -124,6 +128,7 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
 
     public static String usage() {
         return "用法：java -jar dist/chat.jar server|client [--config 路径] [--host IPv4]"
-                + " [--port 端口] [client 模式：--local-host 本地IPv4 --profile 资料名称]";
+                + " [--port 端口] [client 模式：--local-host 本地IPv4 --profile 资料名称]"
+                + "；一键客户端用法：java -jar dist/chat.jar client-auto";
     }
 }
