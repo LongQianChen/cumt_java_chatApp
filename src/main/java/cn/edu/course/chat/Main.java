@@ -39,7 +39,7 @@ public final class Main {
             }
             switch (config.mode()) {
                 case SERVER -> runServer(config);
-                case SERVER_UI -> ServerFrame.open(config.host(), config.port());
+                case SERVER_UI -> ServerFrame.open(config.host(), config.port(), new LocalAccounts(config.applicationRoot()));
                 case CLIENT_ACCOUNT -> openAccounts(config);
                 case DEMO_A -> launchDemo(config, 0);
                 case DEMO_B -> launchDemo(config, 1);

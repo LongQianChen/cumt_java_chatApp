@@ -46,13 +46,29 @@ public final class LocalAccounts {
         return open(Validation.nickname(name), false);
     }
 
+    public List<RegisteredAccount> registeredAccounts() throws IOException {
+        synchronized (REGISTRY_MUTEX) {
+            Files.createDirectories(accountDirectory);
+            try (var channel = openRegistryLock(); var ignored = channel.lock()) {
+                return loadRegistry().entrySet().stream()
+                        .sorted(Map.Entry.comparingByValue())
+                        .map(entry -> new RegisteredAccount(entry.getKey(), host(entry.getValue())))
+                        .toList();
+            }
+        }
+    }
+
+    public record RegisteredAccount(String name, String preferredHost) {
+    }
+
     private Session open(String name, boolean register) throws IOException {
         synchronized (REGISTRY_MUTEX) {
             Files.createDirectories(accountDirectory);
-            try (var channel = FileChannel.open(accountDirectory.resolve("registry.lock"),
-                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 var registryLock = channel.lock()) {
+            try (var channel = openRegistryLock(); var registryLock = channel.lock()) {
                 Map<String, Integer> accounts = loadRegistry();
+                if (Files.notExists(accountDirectory.resolve("registry.properties"))) {
+                    saveRegistry(accounts);
+                }
                 Integer preferred = accounts.get(name);
                 if (register) {
                     if (preferred != null) {
@@ -77,6 +93,11 @@ public final class LocalAccounts {
                 }
             }
         }
+    }
+
+    private FileChannel openRegistryLock() throws IOException {
+        return FileChannel.open(accountDirectory.resolve("registry.lock"),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
     }
 
     private Session reserve(String name, int preferred, Map<String, Integer> accounts) throws IOException {
@@ -158,7 +179,6 @@ public final class LocalAccounts {
             }
             return accounts;
         } catch (NoSuchFileException missing) {
-            saveRegistry(demos);
             return demos;
         } catch (IllegalArgumentException invalid) {
             throw new IOException("账号文件无效：" + invalid.getMessage(), invalid);

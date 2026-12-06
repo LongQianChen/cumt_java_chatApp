@@ -38,6 +38,7 @@ public final class LocalAccountsTest {
         Path root = Files.createTempDirectory(temporary, "java-im-account-test-");
         try {
             Set<Integer> configured = configuredAddresses();
+            verifyRoster(root.resolve("roster"));
             verifyMissingPreferredAddress(root.resolve("missing-preferred"), configured);
             if (configured.size() == 10) {
                 verifyActiveAddressLimit(root.resolve("active-limit"), configured);
@@ -61,6 +62,15 @@ public final class LocalAccountsTest {
                 }
             }
         }
+    }
+
+    private static void verifyRoster(Path root) throws IOException {
+        LocalAccounts accounts = new LocalAccounts(root);
+        var roster = accounts.registeredAccounts();
+        require(roster.stream().map(LocalAccounts.RegisteredAccount::name).toList().equals(LocalAccounts.DEMO_NAMES),
+                "空资料目录也应当显示三个演示账号");
+        require(roster.get(0).preferredHost().equals("172.16.1.11"), "名册显示首选地址");
+        require(!Files.exists(root.resolve("data/im/accounts/registry.properties")), "只读名册不写入注册信息");
     }
 
     private static Set<Integer> configuredAddresses() throws IOException {

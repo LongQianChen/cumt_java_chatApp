@@ -1,6 +1,7 @@
 package cn.edu.course.chat.server;
 
 import cn.edu.course.chat.client.ChatPalette;
+import cn.edu.course.chat.client.LocalAccounts;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -9,6 +10,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -48,6 +50,7 @@ public final class ServerFrame extends JFrame {
 
     private final String host;
     private final int port;
+    private final LocalAccounts accounts;
     private final ScheduledExecutorService serviceWorker = Executors.newSingleThreadScheduledExecutor(task ->
             new Thread(task, "chat-server-dashboard"));
     private final Timer refreshTimer = new Timer(350, event -> refresh());
@@ -59,6 +62,8 @@ public final class ServerFrame extends JFrame {
     private final JLabel uptimeLabel = label("", 21, Font.BOLD, TEXT);
     private final JLabel detailLabel = label("", 13, Font.PLAIN, MUTED);
     private final UserTable users = new UserTable();
+    private final AccountTable registered = new AccountTable();
+    private final JLabel accountStatus = label("正在读取账号", 12, Font.PLAIN, MUTED);
     private final JTextArea log = new JTextArea();
     private List<ChatServer.ServerEvent> visibleEvents = List.of();
     private State state = State.STOPPED;
@@ -66,11 +71,13 @@ public final class ServerFrame extends JFrame {
     // 服务实例由后台线程独占；窗口只读取发布后的快照。
     private ChatServer server;
     private volatile ChatServer.Snapshot latestSnapshot;
+    private volatile AccountSnapshot accountSnapshot = new AccountSnapshot(List.of(), null);
 
-    private ServerFrame(String host, int port) {
-        super("局域网聊天 · 服务端");
+    private ServerFrame(String host, int port, LocalAccounts accounts) {
+        super("青聊 · 服务端");
         this.host = host;
         this.port = port;
+        this.accounts = accounts;
         buildWindow();
         addWindowListener(new WindowAdapter() {
             @Override
@@ -86,15 +93,16 @@ public final class ServerFrame extends JFrame {
             }
         });
         serviceWorker.scheduleWithFixedDelay(this::takeSnapshot, 350, 350, TimeUnit.MILLISECONDS);
+        serviceWorker.scheduleWithFixedDelay(this::readAccounts, 0, 1, TimeUnit.SECONDS);
         refreshTimer.start();
     }
 
-    public static void open(String host, int port) {
+    public static void open(String host, int port, LocalAccounts accounts) {
         if (GraphicsEnvironment.isHeadless()) {
             throw new IllegalStateException("服务端窗口需要桌面图形环境");
         }
         SwingUtilities.invokeLater(() -> {
-            ServerFrame frame = new ServerFrame(host, port);
+            ServerFrame frame = new ServerFrame(host, port, accounts);
             frame.setVisible(true);
             frame.startServer();
         });
@@ -113,7 +121,7 @@ public final class ServerFrame extends JFrame {
 
         JPanel header = new JPanel(new BorderLayout());
         header.setOpaque(false);
-        header.add(label("服务端监控", 26, Font.BOLD, TEXT), BorderLayout.WEST);
+        header.add(label("青聊服务端", 26, Font.BOLD, TEXT), BorderLayout.WEST);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         actions.setOpaque(false);
         statusLabel.setOpaque(true);
@@ -141,8 +149,36 @@ public final class ServerFrame extends JFrame {
         overview.add(metrics, BorderLayout.SOUTH);
         content.add(overview, BorderLayout.NORTH);
 
-        JTable table = new JTable(users);
-        table.getAccessibleContext().setAccessibleName("在线用户明细");
+        JTable table = buildTable(users, "在线用户明细");
+        JTable accountTable = buildTable(registered, "已注册账号明细");
+        JPanel accountPanel = section("本机账号", accountTable);
+        accountPanel.add(accountStatus, BorderLayout.SOUTH);
+        JTabbedPane people = new JTabbedPane();
+        people.setFont(font(13, Font.PLAIN));
+        people.addTab("已注册账号", accountPanel);
+        people.addTab("在线连接", section("在线用户", table));
+
+        log.setEditable(false);
+        log.setFont(font(13, Font.PLAIN));
+        log.setForeground(TEXT);
+        log.setBackground(SURFACE);
+        log.setLineWrap(true);
+        log.setWrapStyleWord(true);
+        log.getAccessibleContext().setAccessibleName("服务端事件日志");
+        JPanel body = new JPanel(new GridLayout(1, 2, 12, 0));
+        body.setOpaque(false);
+        body.add(people);
+        body.add(section("最近事件", log));
+        content.add(body, BorderLayout.CENTER);
+        detailLabel.getAccessibleContext().setAccessibleName("服务端运行提示");
+        content.add(detailLabel, BorderLayout.SOUTH);
+        renderSnapshot(null);
+        showState(State.STOPPED, "等待启动", false);
+    }
+
+    private static JTable buildTable(AbstractTableModel model, String name) {
+        JTable table = new JTable(model);
+        table.getAccessibleContext().setAccessibleName(name);
         table.setFillsViewportHeight(true);
         table.setRowHeight(34);
         table.setShowGrid(false);
@@ -158,22 +194,7 @@ public final class ServerFrame extends JFrame {
         table.getTableHeader().setBackground(SOFT_ACCENT);
         table.getColumnModel().getColumn(1).setPreferredWidth(155);
 
-        log.setEditable(false);
-        log.setFont(font(13, Font.PLAIN));
-        log.setForeground(TEXT);
-        log.setBackground(SURFACE);
-        log.setLineWrap(true);
-        log.setWrapStyleWord(true);
-        log.getAccessibleContext().setAccessibleName("服务端事件日志");
-        JPanel body = new JPanel(new GridLayout(1, 2, 12, 0));
-        body.setOpaque(false);
-        body.add(section("在线用户", table));
-        body.add(section("最近事件", log));
-        content.add(body, BorderLayout.CENTER);
-        detailLabel.getAccessibleContext().setAccessibleName("服务端运行提示");
-        content.add(detailLabel, BorderLayout.SOUTH);
-        renderSnapshot(null);
-        showState(State.STOPPED, "等待启动", false);
+        return table;
     }
 
     private static JPanel metric(String title, JLabel value) {
@@ -292,6 +313,14 @@ public final class ServerFrame extends JFrame {
         }
     }
 
+    private void readAccounts() {
+        try {
+            accountSnapshot = new AccountSnapshot(accounts.registeredAccounts(), null);
+        } catch (IOException failure) {
+            accountSnapshot = new AccountSnapshot(accountSnapshot.accounts(), failure.getMessage());
+        }
+    }
+
     private void complete(State next, String detail, boolean error) {
         SwingUtilities.invokeLater(() -> {
             if (!closing) {
@@ -333,6 +362,12 @@ public final class ServerFrame extends JFrame {
         long seconds = snapshot == null ? 0 : snapshot.uptimeSeconds();
         uptimeLabel.setText(String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60));
         users.update(snapshot == null ? List.of() : snapshot.onlineUsers());
+        AccountSnapshot roster = accountSnapshot;
+        List<ChatServer.OnlineUser> onlineUsers = snapshot != null && snapshot.running() ? snapshot.onlineUsers() : List.of();
+        registered.update(roster.accounts(), onlineUsers);
+        accountStatus.setText(roster.error() == null ? "共 " + roster.accounts().size() + " 个注册账号" : "账号读取失败");
+        accountStatus.setForeground(roster.error() == null ? MUTED : ERROR);
+        accountStatus.setToolTipText(roster.error());
         List<ChatServer.ServerEvent> events = snapshot == null ? List.of() : snapshot.recentEvents();
         if (!events.equals(visibleEvents)) {
             visibleEvents = events;
@@ -344,6 +379,38 @@ public final class ServerFrame extends JFrame {
             boolean following = cursor == log.getDocument().getLength();
             log.setText(output.toString());
             log.setCaretPosition(following ? output.length() : Math.min(cursor, output.length()));
+        }
+    }
+
+    private record AccountSnapshot(List<LocalAccounts.RegisteredAccount> accounts, String error) {
+    }
+
+    private static final class AccountTable extends AbstractTableModel {
+        private static final String[] COLUMNS = {"账号", "首选 IP", "状态"};
+        private List<LocalAccounts.RegisteredAccount> rows = List.of();
+        private List<ChatServer.OnlineUser> online = List.of();
+
+        void update(List<LocalAccounts.RegisteredAccount> accounts, List<ChatServer.OnlineUser> onlineUsers) {
+            if (!rows.equals(accounts) || !online.equals(onlineUsers)) {
+                rows = accounts;
+                online = onlineUsers;
+                fireTableDataChanged();
+            }
+        }
+
+        @Override public int getRowCount() { return rows.size(); }
+        @Override public int getColumnCount() { return COLUMNS.length; }
+        @Override public String getColumnName(int column) { return COLUMNS[column]; }
+
+        @Override
+        public Object getValueAt(int row, int column) {
+            LocalAccounts.RegisteredAccount account = rows.get(row);
+            return switch (column) {
+                case 0 -> account.name();
+                case 1 -> account.preferredHost();
+                case 2 -> online.stream().anyMatch(user -> user.nickname().equals(account.name())) ? "在线" : "离线";
+                default -> throw new IndexOutOfBoundsException(column);
+            };
         }
     }
 
