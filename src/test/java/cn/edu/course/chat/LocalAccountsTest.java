@@ -5,7 +5,10 @@ import cn.edu.course.chat.client.LocalAccounts;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -147,6 +150,16 @@ public final class LocalAccountsTest {
                 require(session.preferredHost().equals("172.16.1.11") && session.profile().equals("account-11"),
                         "临时地址不得改写首选地址或资料目录");
                 require(session.localHost().equals("172.16.1.16"), "首选地址被占用时须优先使用未分配的空闲地址");
+                try (var server = new ServerSocket(); var client = new Socket()) {
+                    server.bind(new InetSocketAddress("172.16.1.11", 0));
+                    server.setSoTimeout(3_000);
+                    client.bind(new InetSocketAddress(session.localHost(), 0));
+                    client.connect(server.getLocalSocketAddress(), 3_000);
+                    try (var accepted = server.accept()) {
+                        require(accepted.getInetAddress().getHostAddress().equals(session.localHost()),
+                                "服务端须观察到真实替代来源地址");
+                    }
+                }
             }
         } finally {
             Files.createFile(root.resolve("lease-release"));
