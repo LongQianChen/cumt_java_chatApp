@@ -8,12 +8,15 @@ import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
@@ -22,13 +25,23 @@ import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import javax.swing.WindowConstants;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.DefaultHighlighter;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.GridLayout;
+import java.awt.Insets;
+import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputMethodEvent;
 import java.awt.event.InputMethodListener;
@@ -37,6 +50,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.geom.Rectangle2D;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -46,6 +60,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -53,11 +68,25 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static cn.edu.course.chat.client.ChatPalette.ACCENT;
+import static cn.edu.course.chat.client.ChatPalette.CANVAS;
+import static cn.edu.course.chat.client.ChatPalette.LINE;
+import static cn.edu.course.chat.client.ChatPalette.MUTED;
+import static cn.edu.course.chat.client.ChatPalette.PANEL;
+import static cn.edu.course.chat.client.ChatPalette.SELECTED;
+import static cn.edu.course.chat.client.ChatPalette.TEXT;
+import static cn.edu.course.chat.client.ChatPalette.WHITE;
 
 public final class MainFrame extends JFrame {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss")
             .withZone(ZoneId.systemDefault());
     private static final int MAX_PENDING = 128;
+    private static final int MAX_SEARCH_MATCHES = 500;
+    private static final DefaultHighlighter.DefaultHighlightPainter MATCH_PAINT =
+            new DefaultHighlighter.DefaultHighlightPainter(new Color(0xFFD882));
     private final HistoryStore store;
     private final ConversationModel model = new ConversationModel();
     private final ExecutorService cleanup = Executors.newSingleThreadExecutor(runnable ->
@@ -66,8 +95,11 @@ public final class MainFrame extends JFrame {
     private final JTextField hostField;
     private final JTextField portField;
     private final JTextField nicknameField;
-    private final JButton connectButton = new JButton("连接");
-    private final JButton sendButton = new JButton("发送");
+    private final JButton connectButton = ChatPalette.button("连接", false);
+    private final JButton sendButton = ChatPalette.button("发送", true);
+    private final JButton emojiButton = ChatPalette.button("表情", false);
+    private final JLabel userLabel = new JLabel();
+    private final JLabel onlineTitle = new JLabel("在线用户 · 0");
     private final JLabel stateLabel = new JLabel("未连接");
     private final JLabel endpointLabel = new JLabel("尚未建立连接");
     private final JLabel conversationLabel = new JLabel("公共聊天室");
@@ -77,9 +109,18 @@ public final class MainFrame extends JFrame {
     private final DefaultListModel<String> onlineItems = new DefaultListModel<>();
     private final JList<String> conversationList = new JList<>(conversationItems);
     private final JList<String> onlineList = new JList<>(onlineItems);
-    private final JTextArea messagesArea = new JTextArea();
+    private final TranscriptArea messagesArea = new TranscriptArea();
     private final JTextArea inputArea = new JTextArea(4, 30);
     private final JTextArea pendingArea = new JTextArea(2, 30);
+    private final JTextField sessionQuery = new JTextField();
+    private final JTextField messageQuery = new JTextField(12);
+    private final JLabel searchCount = new JLabel();
+    private final JButton nextMatch = ChatPalette.button("下一处", false);
+    private final JPanel manualFields = ChatPalette.panel(new FlowLayout(FlowLayout.LEFT, 9, 7), PANEL);
+    private final JScrollPane pendingScroll = ChatPalette.scroll(pendingArea, PANEL);
+    private final List<Match> matches = new ArrayList<>();
+    private Object matchHighlight;
+    private int matchIndex;
     private final Set<String> online = new HashSet<>();
     private final List<Frame> notices = new ArrayList<>();
     private final Map<Long, Pending> pending = new LinkedHashMap<>();
@@ -130,110 +171,176 @@ public final class MainFrame extends JFrame {
     private void buildWindow() {
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         setMinimumSize(new Dimension(850, 620));
-        setSize(1080, 760);
+        setSize(1180, 790);
         setLocationByPlatform(true);
-
-        JPanel addressPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
-        addressPanel.add(new JLabel("客户端本地 IP"));
-        addressPanel.add(localHostField);
-        addressPanel.add(new JLabel("服务端 IP"));
-        addressPanel.add(hostField);
-        addressPanel.add(new JLabel("服务端端口"));
-        addressPanel.add(portField);
-        JPanel connectionPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 6));
-        connectionPanel.add(new JLabel("昵称"));
-        connectionPanel.add(nicknameField);
-        connectionPanel.add(connectButton);
-        connectionPanel.add(stateLabel);
-        JPanel connectionArea = new JPanel(new GridLayout(0, 1));
-        connectionArea.add(addressPanel);
-        connectionArea.add(connectionPanel);
-        add(connectionArea, BorderLayout.NORTH);
+        getContentPane().setBackground(PANEL);
+        add(buildHeader(), BorderLayout.NORTH);
 
         conversationList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         onlineList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        conversationList.setCellRenderer(new DefaultListCellRenderer() {
-            @Override
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
-                                                          boolean selected, boolean focused) {
-                super.getListCellRendererComponent(list, value, index, selected, focused);
-                String key = (String) value;
-                String label = key.equals("PUBLIC") ? "公共聊天室" : key;
-                if (!key.equals("PUBLIC") && !online.contains(key)) {
-                    label += "（离线）";
-                }
-                int unread = model.unread(key);
-                setText(label + (unread == 0 ? "" : "  [" + unread + "]"));
-                setBorder(BorderFactory.createEmptyBorder(7, 8, 7, 6));
-                return this;
-            }
-        });
-        onlineList.setCellRenderer(new DefaultListCellRenderer() {
-            @Override
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
-                                                          boolean selected, boolean focused) {
-                super.getListCellRendererComponent(list, value, index, selected, focused);
-                setText(value + (value.equals(ownNickname) ? "（自己）" : ""));
-                setBorder(BorderFactory.createEmptyBorder(5, 8, 5, 6));
-                return this;
-            }
-        });
-        JPanel sessionsPanel = labeledPanel("会话", new JScrollPane(conversationList));
-        JPanel usersPanel = labeledPanel("在线用户", new JScrollPane(onlineList));
-        JSplitPane left = new JSplitPane(JSplitPane.VERTICAL_SPLIT, sessionsPanel, usersPanel);
-        left.setResizeWeight(0.6);
-        left.setBorder(BorderFactory.createEmptyBorder());
+        conversationList.setBackground(PANEL);
+        onlineList.setBackground(WHITE);
+        conversationList.setCellRenderer(new ChatCell(true));
+        onlineList.setCellRenderer(new ChatCell(false));
+        conversationList.setFixedCellHeight(54);
+        onlineList.setFixedCellHeight(42);
 
-        messagesArea.setEditable(false);
-        messagesArea.setLineWrap(true);
-        messagesArea.setWrapStyleWord(true);
-        messagesArea.setFont(new Font(Font.DIALOG, Font.PLAIN, 15));
-        messagesArea.setMargin(new java.awt.Insets(10, 12, 10, 12));
+        sessionQuery.getAccessibleContext().setAccessibleName("会话搜索");
+        messageQuery.getAccessibleContext().setAccessibleName("聊天记录搜索");
+        ChatPalette.field(sessionQuery);
+        ChatPalette.field(messageQuery);
+        JLabel sessionsTitle = label("会话", 16, true, TEXT);
+        JLabel queryLabel = label("搜索会话名称", 12, false, MUTED);
+        queryLabel.setLabelFor(sessionQuery);
+        JPanel sessionHeader = ChatPalette.panel(new BorderLayout(0, 7), PANEL);
+        sessionHeader.setBorder(BorderFactory.createEmptyBorder(17, 15, 11, 16));
+        JPanel sessionLabels = ChatPalette.panel(new GridLayout(0, 1, 0, 5), PANEL);
+        sessionLabels.add(sessionsTitle);
+        sessionLabels.add(queryLabel);
+        sessionHeader.add(sessionLabels, BorderLayout.NORTH);
+        sessionHeader.add(sessionQuery, BorderLayout.CENTER);
+        JPanel sessionsPanel = ChatPalette.panel(new BorderLayout(), PANEL);
+        sessionsPanel.setMinimumSize(new Dimension(155, 0));
+        sessionsPanel.add(sessionHeader, BorderLayout.NORTH);
+        sessionsPanel.add(ChatPalette.scroll(conversationList, PANEL), BorderLayout.CENTER);
+
+        JPanel contactsPanel = ChatPalette.panel(new BorderLayout(), WHITE);
+        contactsPanel.setPreferredSize(new Dimension(174, 0));
+        contactsPanel.setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, LINE));
+        onlineTitle.setFont(ChatPalette.font(13, true));
+        onlineTitle.setForeground(TEXT);
+        onlineTitle.setBorder(BorderFactory.createEmptyBorder(20, 14, 10, 12));
+        contactsPanel.add(onlineTitle, BorderLayout.NORTH);
+        contactsPanel.add(ChatPalette.scroll(onlineList, WHITE), BorderLayout.CENTER);
+        JLabel contactTip = label("双击用户发起私聊", 11, false, MUTED);
+        contactTip.setBorder(BorderFactory.createEmptyBorder(6, 12, 12, 8));
+        contactsPanel.add(contactTip, BorderLayout.SOUTH);
+
         inputArea.setLineWrap(true);
         inputArea.setWrapStyleWord(true);
-        inputArea.setFont(messagesArea.getFont());
-        inputArea.setMargin(new java.awt.Insets(8, 10, 8, 10));
+        inputArea.setFont(new Font(Font.DIALOG, Font.PLAIN, 15));
+        inputArea.setForeground(TEXT);
+        inputArea.setBackground(WHITE);
+        inputArea.setMargin(new Insets(8, 10, 6, 10));
+        inputArea.setRows(3);
         pendingArea.setEditable(false);
         pendingArea.setLineWrap(true);
         pendingArea.setWrapStyleWord(true);
-        pendingArea.setForeground(new Color(140, 80, 0));
-        JPanel compose = new JPanel(new BorderLayout(8, 6));
-        compose.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
-        compose.add(new JScrollPane(inputArea), BorderLayout.CENTER);
-        compose.add(sendButton, BorderLayout.EAST);
-        JPanel composeStatus = new JPanel(new BorderLayout(0, 4));
-        composeStatus.add(feedbackLabel, BorderLayout.NORTH);
-        JScrollPane pendingScroll = new JScrollPane(pendingArea);
-        pendingScroll.setPreferredSize(new Dimension(200, 65));
-        composeStatus.add(pendingScroll, BorderLayout.CENTER);
-        compose.add(composeStatus, BorderLayout.SOUTH);
+        pendingArea.setFont(ChatPalette.font(12, false));
+        pendingArea.setBackground(PANEL);
+        pendingArea.setForeground(new Color(0x805118));
+        pendingArea.setMargin(new Insets(4, 10, 4, 10));
+        pendingScroll.setPreferredSize(new Dimension(0, 52));
+        pendingScroll.setVisible(false);
 
-        JPanel chat = new JPanel(new BorderLayout());
-        conversationLabel.setBorder(BorderFactory.createEmptyBorder(9, 12, 9, 12));
-        chat.add(conversationLabel, BorderLayout.NORTH);
-        chat.add(new JScrollPane(messagesArea), BorderLayout.CENTER);
+        JPanel composerActions = ChatPalette.panel(new BorderLayout(7, 0), WHITE);
+        composerActions.add(emojiButton, BorderLayout.WEST);
+        feedbackLabel.setFont(ChatPalette.font(11, false));
+        feedbackLabel.setForeground(MUTED);
+        feedbackLabel.setMinimumSize(new Dimension(0, 0));
+        composerActions.add(feedbackLabel, BorderLayout.CENTER);
+        composerActions.add(sendButton, BorderLayout.EAST);
+        JPanel compose = ChatPalette.panel(new BorderLayout(0, 5), WHITE);
+        compose.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, LINE),
+                BorderFactory.createEmptyBorder(7, 12, 9, 12)));
+        compose.add(pendingScroll, BorderLayout.NORTH);
+        compose.add(ChatPalette.scroll(inputArea, WHITE), BorderLayout.CENTER);
+        compose.add(composerActions, BorderLayout.SOUTH);
+
+        JPanel chat = ChatPalette.panel(new BorderLayout(), CANVAS);
+        chat.setMinimumSize(new Dimension(375, 0));
+        chat.add(buildConversationBar(), BorderLayout.NORTH);
+        chat.add(ChatPalette.scroll(messagesArea, CANVAS), BorderLayout.CENTER);
         chat.add(compose, BorderLayout.SOUTH);
-        JSplitPane main = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, chat);
-        main.setDividerLocation(220);
-        main.setResizeWeight(0.2);
-        add(main, BorderLayout.CENTER);
+        JSplitPane work = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, sessionsPanel, chat);
+        work.setDividerLocation(208);
+        work.setDividerSize(3);
+        work.setContinuousLayout(true);
+        work.setBorder(BorderFactory.createEmptyBorder());
+        work.setBackground(LINE);
+        JPanel workspace = ChatPalette.panel(new BorderLayout(), CANVAS);
+        workspace.add(work, BorderLayout.CENTER);
+        workspace.add(contactsPanel, BorderLayout.EAST);
+        add(workspace, BorderLayout.CENTER);
 
-        JPanel status = new JPanel(new GridLayout(0, 1, 0, 4));
-        status.setBorder(BorderFactory.createEmptyBorder(6, 10, 8, 10));
+        JPanel status = ChatPalette.panel(new BorderLayout(10, 0), PANEL);
+        status.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, LINE),
+                BorderFactory.createEmptyBorder(7, 14, 7, 14)));
+        endpointLabel.setFont(ChatPalette.font(11, false));
+        endpointLabel.setForeground(MUTED);
+        historyLabel.setFont(ChatPalette.font(11, false));
+        historyLabel.setForeground(MUTED);
         status.add(endpointLabel);
-        status.add(historyLabel);
-        JLabel directoryLabel = new JLabel("本地资料：" + store.directory());
-        directoryLabel.setToolTipText(store.directory().toString());
-        status.add(directoryLabel);
+        status.add(historyLabel, BorderLayout.EAST);
+        status.setToolTipText("本地资料：" + store.directory());
         add(status, BorderLayout.SOUTH);
         rebuildConversationList();
     }
 
-    private static JPanel labeledPanel(String title, Component content) {
-        JPanel panel = new JPanel(new BorderLayout());
-        panel.setBorder(BorderFactory.createTitledBorder(title));
-        panel.add(content, BorderLayout.CENTER);
+    private JPanel buildHeader() {
+        JPanel header = ChatPalette.panel(new BorderLayout(), WHITE);
+        header.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, LINE));
+        JPanel brand = ChatPalette.panel(new FlowLayout(FlowLayout.LEFT, 10, 9), WHITE);
+        brand.add(new JLabel(new Avatar("聊", ACCENT, 30)));
+        brand.add(label("局域网聊天", 17, true, TEXT));
+        JPanel identity = ChatPalette.panel(new FlowLayout(FlowLayout.RIGHT, 10, 8), WHITE);
+        userLabel.setFont(ChatPalette.font(13, true));
+        userLabel.setForeground(TEXT);
+        stateLabel.setFont(ChatPalette.font(12, true));
+        stateLabel.setForeground(MUTED);
+        identity.add(userLabel);
+        identity.add(stateLabel);
+        identity.add(connectButton);
+        JPanel top = ChatPalette.panel(new BorderLayout(), WHITE);
+        top.setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 8));
+        top.add(brand, BorderLayout.WEST);
+        top.add(identity, BorderLayout.EAST);
+        header.add(top, BorderLayout.CENTER);
+
+        addField("客户端本地 IP", localHostField);
+        addField("服务端 IP", hostField);
+        addField("服务端端口", portField);
+        addField("昵称", nicknameField);
+        manualFields.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 8));
+        header.add(manualFields, BorderLayout.SOUTH);
+        return header;
+    }
+
+    private void addField(String caption, JTextField field) {
+        JLabel fieldLabel = label(caption, 12, false, MUTED);
+        fieldLabel.setLabelFor(field);
+        ChatPalette.field(field);
+        manualFields.add(fieldLabel);
+        manualFields.add(field);
+    }
+
+    private JPanel buildConversationBar() {
+        JPanel panel = ChatPalette.panel(new BorderLayout(4, 0), WHITE);
+        panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, LINE),
+                BorderFactory.createEmptyBorder(8, 15, 8, 10)));
+        conversationLabel.setFont(ChatPalette.font(16, true));
+        conversationLabel.setForeground(TEXT);
+        panel.add(conversationLabel, BorderLayout.CENTER);
+        JPanel search = ChatPalette.panel(new FlowLayout(FlowLayout.RIGHT, 5, 0), WHITE);
+        messageQuery.setToolTipText("搜索当前会话的消息，按 Enter 查看下一处");
+        JLabel searchLabel = label("搜索消息", 12, false, MUTED);
+        searchLabel.setLabelFor(messageQuery);
+        searchCount.setFont(ChatPalette.font(11, false));
+        searchCount.setForeground(MUTED);
+        nextMatch.setVisible(false);
+        search.add(searchLabel);
+        search.add(messageQuery);
+        search.add(searchCount);
+        search.add(nextMatch);
+        panel.add(search, BorderLayout.EAST);
         return panel;
+    }
+
+    private static JLabel label(String value, int size, boolean bold, Color color) {
+        JLabel label = new JLabel(value);
+        label.setFont(ChatPalette.font(size, bold));
+        label.setForeground(color);
+        return label;
     }
 
     private void wireActions() {
@@ -245,6 +352,12 @@ public final class MainFrame extends JFrame {
             }
         });
         sendButton.addActionListener(event -> send());
+        emojiButton.addActionListener(event -> showEmojiPicker());
+        onTextChange(sessionQuery, this::rebuildConversationList);
+        onTextChange(messageQuery, () -> updateMatches(true));
+        nextMatch.addActionListener(event -> stepMatch());
+        messageQuery.addActionListener(event -> stepMatch());
+        installTranscriptMenu();
         inputArea.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "send-message");
         inputArea.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER,
                 KeyEvent.SHIFT_DOWN_MASK), "insert-break");
@@ -303,6 +416,93 @@ public final class MainFrame extends JFrame {
         });
     }
 
+    private static void onTextChange(JTextField field, Runnable update) {
+        field.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent event) {
+                update.run();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent event) {
+                update.run();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent event) {
+                update.run();
+            }
+        });
+    }
+
+    private void showEmojiPicker() {
+        JPopupMenu menu = new JPopupMenu();
+        menu.setBorder(BorderFactory.createLineBorder(LINE));
+        JPanel grid = ChatPalette.panel(new GridLayout(2, 5, 4, 4), WHITE);
+        grid.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+        for (String emoji : List.of("😀", "😂", "😊", "👍", "🎉", "❤️", "✨", "🤝", "👀", "💡")) {
+            JButton cell = ChatPalette.button(emoji, false);
+            cell.setFont(new Font(Font.DIALOG, Font.PLAIN, 18));
+            cell.addActionListener(event -> {
+                inputArea.replaceSelection(emoji);
+                menu.setVisible(false);
+                inputArea.requestFocusInWindow();
+            });
+            grid.add(cell);
+        }
+        menu.add(grid);
+        menu.show(emojiButton, 0, -menu.getPreferredSize().height);
+    }
+
+    private void installTranscriptMenu() {
+        messagesArea.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent event) {
+                showMenu(event);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                showMenu(event);
+            }
+
+            private void showMenu(MouseEvent event) {
+                if (!event.isPopupTrigger()) {
+                    return;
+                }
+                String selected = messagesArea.getSelectedText();
+                if (selected == null || selected.isBlank()) {
+                    return;
+                }
+                JPopupMenu menu = new JPopupMenu();
+                JMenuItem copy = new JMenuItem("复制选中文字");
+                copy.addActionListener(action -> {
+                    try {
+                        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(selected), null);
+                    } catch (IllegalStateException unavailable) {
+                        feedback("剪贴板暂时无法使用，请重试", true);
+                    }
+                });
+                JMenuItem quote = new JMenuItem("引用选中文字");
+                quote.setEnabled(inputArea.isEnabled());
+                quote.addActionListener(action -> quoteSelection(selected));
+                menu.add(copy);
+                menu.add(quote);
+                menu.show(messagesArea, event.getX(), event.getY());
+            }
+        });
+    }
+
+    private void quoteSelection(String selected) {
+        String excerpt = selected.strip();
+        int length = excerpt.codePointCount(0, excerpt.length());
+        if (length > 240) {
+            excerpt = excerpt.substring(0, excerpt.offsetByCodePoints(0, 240)) + "…";
+        }
+        inputArea.replaceSelection("引用：" + excerpt + "\n");
+        inputArea.requestFocusInWindow();
+    }
+
     public void showHistory(List<Frame> frames) {
         requireEdt();
         if (!store.nickname().isEmpty()) {
@@ -345,6 +545,7 @@ public final class MainFrame extends JFrame {
     public void connectWithAssignedParameters() {
         requireEdt();
         fixedConnectionParameters = true;
+        manualFields.setVisible(false);
         connect();
         refreshControls();
     }
@@ -470,7 +671,7 @@ public final class MainFrame extends JFrame {
 
     private void updateState(ChatConnection.State next, String detail) {
         if (detail.contains("NICK_IN_USE")) {
-            detail = "昵称已经被使用，请修改后连接";
+            detail = fixedConnectionParameters ? "此昵称已在线，请退出另一个会话后重连" : "昵称已经被使用，请修改后连接";
         } else if (detail.contains("NICK_INVALID")) {
             detail = "昵称格式无效，请修改后连接";
         }
@@ -595,7 +796,11 @@ public final class MainFrame extends JFrame {
             case CLOSING -> "正在断开";
         });
         sendButton.setEnabled(canSend());
+        emojiButton.setEnabled(!closing);
         inputArea.setEnabled(!closing);
+        userLabel.setText(ownNickname);
+        stateLabel.setForeground(state == ChatConnection.State.CONNECTED ? ACCENT : MUTED);
+        onlineTitle.setText("在线用户 · " + online.size());
         conversationLabel.setText(model.active().equals("PUBLIC") ? "公共聊天室"
                 : "私聊 · " + model.active() + (online.contains(model.active()) ? "" : "（对方离线）"));
     }
@@ -603,7 +808,10 @@ public final class MainFrame extends JFrame {
     private void rebuildConversationList() {
         rebuildingConversations = true;
         conversationItems.clear();
-        model.conversations().forEach(conversationItems::addElement);
+        String query = sessionQuery.getText().strip().toLowerCase(Locale.ROOT);
+        model.conversations().stream()
+                .filter(key -> (key.equals("PUBLIC") ? "公共聊天室" : key).toLowerCase(Locale.ROOT).contains(query))
+                .forEach(conversationItems::addElement);
         conversationList.setSelectedValue(model.active(), true);
         rebuildingConversations = false;
     }
@@ -615,27 +823,96 @@ public final class MainFrame extends JFrame {
         }
         frames.sort(Comparator.comparingLong(Frame::serverTime));
         StringBuilder text = new StringBuilder();
+        List<TranscriptArea.Card> cards = new ArrayList<>();
         int begin = Math.max(0, frames.size() - 500);
         if (model.hasOlder(model.active()) || begin > 0) {
             text.append("当前会话仅显示最近 500 条记录。\n\n");
         }
         for (int index = begin; index < frames.size(); index++) {
             Frame frame = frames.get(index);
+            int start = text.length();
+            boolean notice = frame.type() == MessageType.NOTICE;
+            boolean self = frame.from().equals(ownNickname);
+            StringBuilder heading = new StringBuilder();
             if (model.isHistorical(frame.messageId())) {
-                text.append("[历史记录] ");
+                heading.append("[历史记录] ");
             }
-            text.append(TIME.format(Instant.ofEpochMilli(frame.serverTime()))).append("  ");
-            if (frame.type() == MessageType.NOTICE) {
-                text.append("[系统]");
+            heading.append(TIME.format(Instant.ofEpochMilli(frame.serverTime()))).append("  ");
+            if (notice) {
+                heading.append("[系统]");
             } else {
-                text.append(frame.from().equals(ownNickname) ? "[自己] " : "[对方] ")
-                        .append(frame.from());
+                heading.append(self ? "[自己] " : "[对方] ").append(frame.from());
             }
-            text.append('\n').append(frame.text()).append("\n\n");
+            text.append(heading).append('\n').append(frame.text());
+            if (!notice) {
+                cards.add(new TranscriptArea.Card(start, text.length(), heading.toString(), frame.text(),
+                        self ? ChatPalette.SELF : WHITE));
+            }
+            text.append("\n\n");
         }
-        messagesArea.setText(text.toString());
-        messagesArea.setCaretPosition(messagesArea.getDocument().getLength());
+        if (text.isEmpty()) {
+            text.append("暂无消息");
+        }
+        messagesArea.display(text.toString(), cards);
+        if (messageQuery.getText().isBlank()) {
+            messagesArea.setCaretPosition(messagesArea.getDocument().getLength());
+        }
+        updateMatches(false);
         refreshControls();
+    }
+
+    private void updateMatches(boolean jump) {
+        clearMatchHighlight();
+        matches.clear();
+        String query = messageQuery.getText().strip();
+        if (query.isEmpty()) {
+            searchCount.setText("");
+            nextMatch.setVisible(false);
+            return;
+        }
+        Matcher matcher = Pattern.compile(query, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
+                .matcher(messagesArea.getText());
+        while (matches.size() < MAX_SEARCH_MATCHES && matcher.find()) {
+            matches.add(new Match(matcher.start(), matcher.end()));
+        }
+        matchIndex = jump ? 0 : Math.min(matchIndex, Math.max(0, matches.size() - 1));
+        nextMatch.setVisible(!matches.isEmpty());
+        if (matches.isEmpty()) {
+            searchCount.setText("无结果");
+        } else {
+            showMatch(jump);
+        }
+    }
+
+    private void stepMatch() {
+        if (!matches.isEmpty()) {
+            matchIndex = (matchIndex + 1) % matches.size();
+            showMatch(true);
+        }
+    }
+
+    private void showMatch(boolean jump) {
+        clearMatchHighlight();
+        Match match = matches.get(matchIndex);
+        searchCount.setText((matchIndex + 1) + "/" + matches.size() + (matches.size() == MAX_SEARCH_MATCHES ? "+" : ""));
+        try {
+            matchHighlight = messagesArea.getHighlighter().addHighlight(match.start(), match.end(), MATCH_PAINT);
+            if (jump) {
+                Rectangle2D visible = messagesArea.modelToView2D(match.start());
+                if (visible != null) {
+                    messagesArea.scrollRectToVisible(visible.getBounds());
+                }
+            }
+        } catch (BadLocationException failure) {
+            throw new IllegalStateException("搜索结果的位置无效", failure);
+        }
+    }
+
+    private void clearMatchHighlight() {
+        if (matchHighlight != null) {
+            messagesArea.getHighlighter().removeHighlight(matchHighlight);
+            matchHighlight = null;
+        }
     }
 
     private void refreshPending() {
@@ -651,12 +928,89 @@ public final class MainFrame extends JFrame {
                     .append("：").append(item.text()).append('\n');
         }
         pendingArea.setText(text.toString());
+        pendingScroll.setVisible(!text.isEmpty());
+    }
+
+    private final class ChatCell extends DefaultListCellRenderer {
+        private final boolean conversation;
+        private boolean selected;
+
+        private ChatCell(boolean conversation) {
+            this.conversation = conversation;
+            setIconTextGap(10);
+        }
+
+        @Override
+        public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                      boolean selected, boolean focused) {
+            super.getListCellRendererComponent(list, value, index, selected, focused);
+            this.selected = selected;
+            String key = (String) value;
+            boolean lobby = key.equals("PUBLIC");
+            boolean here = online.contains(key);
+            setIcon(new Avatar(lobby ? "群" : firstSymbol(key),
+                    lobby || here ? ACCENT : new Color(0x75877F), conversation ? 32 : 26));
+            String name = lobby ? "公共聊天室" : key;
+            String state = conversation ? (lobby || here ? "" : "（离线）")
+                    : (key.equals(ownNickname) ? "（自己）" : "");
+            int unread = conversation ? model.unread(key) : 0;
+            setText(name + state + (unread == 0 ? "" : "  [" + unread + "]"));
+            setToolTipText(getText());
+            setFont(ChatPalette.font(conversation ? 14 : 13, selected || unread > 0));
+            setForeground(selected ? ACCENT : TEXT);
+            setOpaque(false);
+            setBorder(BorderFactory.createEmptyBorder(3, 15, 3, 10));
+            return this;
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            if (selected) {
+                Graphics2D surface = (Graphics2D) graphics.create();
+                surface.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                surface.setColor(SELECTED);
+                surface.fillRoundRect(6, 2, getWidth() - 12, getHeight() - 4, 12, 12);
+                surface.dispose();
+            }
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static String firstSymbol(String name) {
+        return new String(Character.toChars(name.codePointAt(0))).toUpperCase(Locale.ROOT);
+    }
+
+    private record Avatar(String symbol, Color background, int size) implements Icon {
+        @Override
+        public int getIconWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return size;
+        }
+
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+            Graphics2D avatar = (Graphics2D) graphics.create();
+            avatar.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            avatar.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            avatar.setColor(background);
+            avatar.fillRoundRect(x, y, size, size, 12, 12);
+            avatar.setFont(ChatPalette.font(size / 2, true));
+            avatar.setColor(WHITE);
+            int left = x + (size - avatar.getFontMetrics().stringWidth(symbol)) / 2;
+            int baseline = y + (size + avatar.getFontMetrics().getAscent() - avatar.getFontMetrics().getDescent()) / 2;
+            avatar.drawString(symbol, left, baseline);
+            avatar.dispose();
+        }
     }
 
     private void feedback(String text, boolean error) {
         feedbackLabel.setText(text);
         feedbackLabel.setToolTipText(text);
-        feedbackLabel.setForeground(error ? new Color(170, 35, 35) : new Color(45, 65, 85));
+        feedbackLabel.setForeground(error ? ChatPalette.ERROR : MUTED);
     }
 
     private void closeWindow() {
@@ -718,5 +1072,8 @@ public final class MainFrame extends JFrame {
     }
 
     private record Pending(String recipient, String text, boolean unconfirmed) {
+    }
+
+    private record Match(int start, int end) {
     }
 }

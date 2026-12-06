@@ -597,6 +597,15 @@ public final class SwingTest {
     }
 
     private static void doubleClickOnline(Robot robot, GuiClient peer, String nickname) throws Exception {
+        act(() -> peer.frame.setAlwaysOnTop(true));
+        try {
+            clickOnlineInForeground(robot, peer, nickname);
+        } finally {
+            act(() -> peer.frame.setAlwaysOnTop(false));
+        }
+    }
+
+    private static void clickOnlineInForeground(Robot robot, GuiClient peer, String nickname) throws Exception {
         act(() -> {
             peer.frame.toFront();
             peer.frame.requestFocus();
@@ -607,6 +616,7 @@ public final class SwingTest {
             JList<?> list = peer.online();
             int index = listValues(list).indexOf(nickname);
             check(index >= 0, "私聊对象应当在线");
+            list.ensureIndexIsVisible(index);
             Rectangle cell = list.getCellBounds(index, index);
             Point location = new Point(cell.x + Math.min(40, cell.width / 2), cell.y + cell.height / 2);
             SwingUtilities.convertPointToScreen(location, list);
