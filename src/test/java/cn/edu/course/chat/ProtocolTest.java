@@ -47,6 +47,9 @@ public final class ProtocolTest {
         Frame users = new Frame(MessageType.USER_LIST, 0, 0, "", "", "", "",
                 List.of("甲", "Beta_2", "用户-3"));
         check(users.equals(decode(encode(users))), "在线列表往返失败");
+        Frame group = new Frame(MessageType.GROUP_CREATE, 42, 0, "", "", "",
+                "开发讨论😀", List.of("甲", "Beta_2"));
+        check(group.equals(decode(encode(group))), "群组创建请求须保留 Unicode 名称和成员列表");
         for (MessageType type : MessageType.values()) {
             check(MessageType.fromCode(type.code()) == type, "消息类型编码不一致");
         }

@@ -13,6 +13,7 @@ public final class AllTests {
         long started = System.nanoTime();
         ProtocolTest.run();
         ServerTest.run();
+        FriendGroupTest.run();
         ConnectionTest.run();
         HistoryTest.run();
         ClientPreferencesTest.run();

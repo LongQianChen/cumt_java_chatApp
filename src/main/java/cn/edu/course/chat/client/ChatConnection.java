@@ -98,7 +98,8 @@ public final class ChatConnection implements AutoCloseable {
         if (recipient == null) {
             throw new IllegalArgumentException("接收对象不能为空");
         }
-        String target = "PUBLIC".equals(recipient) ? recipient : Validation.nickname(recipient);
+        String target = "PUBLIC".equals(recipient) || recipient.startsWith("GROUP:")
+                ? recipient : Validation.nickname(recipient);
         Validation.text(text);
         synchronized (lifecycle) {
             Session session = current;
@@ -109,8 +110,47 @@ public final class ChatConnection implements AutoCloseable {
                 throw new IllegalArgumentException("不能向自己发送私聊消息");
             }
             long id = nextRequestId();
-            MessageType type = "PUBLIC".equals(target) ? MessageType.PUBLIC_SEND : MessageType.PRIVATE_SEND;
+            MessageType type = "PUBLIC".equals(target) ? MessageType.PUBLIC_SEND
+                    : target.startsWith("GROUP:") ? MessageType.GROUP_SEND : MessageType.PRIVATE_SEND;
             if (!session.outgoing.offer(Frame.request(type, id, "", target, text))) {
+                throw new IllegalStateException("发送队列已满，请稍后重试");
+            }
+            return id;
+        }
+    }
+
+    public long requestFriend(String nickname) {
+        return sendAction(MessageType.FRIEND_REQUEST, Validation.nickname(nickname), "", java.util.List.of());
+    }
+
+    public long decideFriendRequest(String nickname, boolean accepted) {
+        return sendAction(MessageType.FRIEND_DECISION, Validation.nickname(nickname),
+                accepted ? "ACCEPT" : "DECLINE", java.util.List.of());
+    }
+
+    public long createGroup(String name, java.util.List<String> members) {
+        String groupName = name == null ? "" : name.strip();
+        if (groupName.isEmpty() || groupName.codePointCount(0, groupName.length()) > 32) {
+            throw new IllegalArgumentException("群名称须为 1～32 个字符");
+        }
+        if (groupName.getBytes(StandardCharsets.UTF_8).length > 128) {
+            throw new IllegalArgumentException("群名称的 UTF-8 长度不能超过 128 字节");
+        }
+        java.util.List<String> acceptedMembers = members.stream().map(Validation::nickname).distinct().toList();
+        if (acceptedMembers.isEmpty() || acceptedMembers.size() > 9) {
+            throw new IllegalArgumentException("请选择 1～9 位在线成员");
+        }
+        return sendAction(MessageType.GROUP_CREATE, "", groupName, acceptedMembers);
+    }
+
+    private long sendAction(MessageType type, String target, String text, java.util.List<String> users) {
+        synchronized (lifecycle) {
+            Session session = current;
+            if (closed || state != State.CONNECTED || session == null || session.stopped.get()) {
+                throw new IllegalStateException("当前未连接，无法操作");
+            }
+            long id = nextRequestId();
+            if (!session.outgoing.offer(new Frame(type, id, 0, "", "", target, text, users))) {
                 throw new IllegalStateException("发送队列已满，请稍后重试");
             }
             return id;
@@ -271,7 +311,8 @@ public final class ChatConnection implements AutoCloseable {
                 }
             } else if (state == State.CONNECTED) {
                 switch (frame.type()) {
-                    case USER_LIST, CHAT_EVENT, NOTICE, ERROR, PONG -> dispatchFrame(session, frame);
+                    case USER_LIST, CHAT_EVENT, NOTICE, ERROR, PONG, FRIEND_REQUEST,
+                            FRIEND_DECISION, GROUP_LIST -> dispatchFrame(session, frame);
                     default -> throw new IOException("服务端消息方向或连接状态无效");
                 }
             }

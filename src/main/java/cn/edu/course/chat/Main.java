@@ -58,7 +58,7 @@ public final class Main {
     }
 
     private static void runServer(AppConfig config) throws Exception {
-        try (ChatServer server = new ChatServer(config.host(), config.port())) {
+        try (ChatServer server = new ChatServer(config.host(), config.port(), config.applicationRoot())) {
             Thread hook = new Thread(server::close, "chat-server-shutdown");
             Runtime.getRuntime().addShutdownHook(hook);
             try {

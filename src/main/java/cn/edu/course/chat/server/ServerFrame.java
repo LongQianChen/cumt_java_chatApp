@@ -15,15 +15,19 @@ import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.WindowConstants;
-import javax.swing.plaf.basic.BasicButtonUI;
+import javax.swing.plaf.basic.BasicTabbedPaneUI;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.AbstractTableModel;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.GridLayout;
+import java.awt.Graphics;
+import java.awt.Insets;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -38,13 +42,13 @@ import java.util.concurrent.TimeUnit;
 public final class ServerFrame extends JFrame {
     private enum State { STARTING, RUNNING, STOPPING, STOPPED }
 
-    private static final Color BACKGROUND = new Color(0xEDF3F1);
-    private static final Color SURFACE = Color.WHITE;
-    private static final Color TEXT = new Color(0x22362F);
-    private static final Color MUTED = new Color(0x4F665D);
-    private static final Color ACCENT = new Color(0x167657);
-    private static final Color SOFT_ACCENT = new Color(0xDEF2E7);
-    private static final Color ERROR = new Color(0xA3333D);
+    private static final Color BACKGROUND = ChatPalette.CANVAS;
+    private static final Color SURFACE = ChatPalette.WHITE;
+    private static final Color TEXT = ChatPalette.TEXT;
+    private static final Color MUTED = ChatPalette.MUTED;
+    private static final Color ACCENT = ChatPalette.ACCENT;
+    private static final Color SOFT_ACCENT = ChatPalette.SELECTED;
+    private static final Color ERROR = ChatPalette.ERROR;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss")
             .withZone(ZoneId.systemDefault());
 
@@ -54,7 +58,7 @@ public final class ServerFrame extends JFrame {
     private final ScheduledExecutorService serviceWorker = Executors.newSingleThreadScheduledExecutor(task ->
             new Thread(task, "chat-server-dashboard"));
     private final Timer refreshTimer = new Timer(350, event -> refresh());
-    private final JButton serviceButton = new JButton();
+    private final JButton serviceButton = ChatPalette.button("启动监听", true);
     private final JLabel statusLabel = label("", 13, Font.BOLD, MUTED);
     private final JLabel endpointLabel = label("", 16, Font.BOLD, TEXT);
     private final JLabel connectionsLabel = label("", 21, Font.BOLD, TEXT);
@@ -116,23 +120,18 @@ public final class ServerFrame extends JFrame {
 
         JPanel content = new JPanel(new BorderLayout(0, 18));
         content.setBackground(BACKGROUND);
-        content.setBorder(BorderFactory.createEmptyBorder(20, 24, 16, 24));
+        content.setBorder(BorderFactory.createEmptyBorder(22, 24, 18, 24));
         setContentPane(content);
 
         JPanel header = new JPanel(new BorderLayout());
         header.setOpaque(false);
         header.add(label("青聊服务端", 26, Font.BOLD, TEXT), BorderLayout.WEST);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 0));
         actions.setOpaque(false);
         statusLabel.setOpaque(true);
-        statusLabel.setBorder(BorderFactory.createEmptyBorder(8, 13, 8, 13));
+        statusLabel.setBorder(BorderFactory.createEmptyBorder(8, 14, 8, 14));
         statusLabel.getAccessibleContext().setAccessibleName("服务端状态");
         actions.add(statusLabel);
-        serviceButton.setUI(new BasicButtonUI());
-        serviceButton.setBackground(ACCENT);
-        serviceButton.setForeground(Color.WHITE);
-        serviceButton.setFont(font(13, Font.BOLD));
-        serviceButton.setBorder(BorderFactory.createEmptyBorder(8, 16, 8, 16));
         serviceButton.setPreferredSize(new Dimension(108, 36));
         actions.add(serviceButton);
         header.add(actions, BorderLayout.EAST);
@@ -155,6 +154,41 @@ public final class ServerFrame extends JFrame {
         accountPanel.add(accountStatus, BorderLayout.SOUTH);
         JTabbedPane people = new JTabbedPane();
         people.setFont(font(13, Font.PLAIN));
+        people.setBackground(BACKGROUND);
+        people.setForeground(MUTED);
+        people.setUI(new BasicTabbedPaneUI() {
+            @Override
+            protected void installDefaults() {
+                super.installDefaults();
+                tabInsets = new Insets(9, 15, 9, 15);
+                selectedTabPadInsets = new Insets(0, 0, 0, 0);
+                tabAreaInsets = new Insets(0, 0, 8, 0);
+            }
+
+            @Override
+            protected void paintTabBackground(Graphics graphics, int placement, int index,
+                                              int x, int y, int width, int height, boolean selected) {
+                graphics.setColor(selected ? SURFACE : BACKGROUND);
+                graphics.fillRoundRect(x + 2, y + 2, width - 4, height - 3, 12, 12);
+            }
+
+            @Override
+            protected void paintTabBorder(Graphics graphics, int placement, int index,
+                                          int x, int y, int width, int height, boolean selected) {
+                if (selected) {
+                    graphics.setColor(ACCENT);
+                    graphics.fillRoundRect(x + 13, y + height - 4, width - 26, 3, 3, 3);
+                }
+            }
+
+            @Override
+            protected void paintContentBorder(Graphics graphics, int placement, int selectedIndex) {
+                graphics.setColor(ChatPalette.LINE);
+                int contentTop = calculateTabAreaHeight(placement, runCount, maxTabHeight);
+                graphics.drawRect(0, contentTop, tabPane.getWidth() - 1,
+                        tabPane.getHeight() - contentTop - 1);
+            }
+        });
         people.addTab("已注册账号", accountPanel);
         people.addTab("在线连接", section("在线用户", table));
 
@@ -188,10 +222,29 @@ public final class ServerFrame extends JFrame {
         table.setBackground(SURFACE);
         table.setSelectionForeground(TEXT);
         table.setSelectionBackground(SOFT_ACCENT);
+        table.setGridColor(ChatPalette.LINE);
+        table.setIntercellSpacing(new Dimension(0, 0));
         table.getTableHeader().setReorderingAllowed(false);
         table.getTableHeader().setFont(font(12, Font.BOLD));
         table.getTableHeader().setForeground(TEXT);
         table.getTableHeader().setBackground(SOFT_ACCENT);
+        table.getTableHeader().setPreferredSize(new Dimension(0, 36));
+        table.getTableHeader().setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, ChatPalette.LINE));
+        DefaultTableCellRenderer renderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable source, Object value, boolean selected,
+                                                           boolean focused, int row, int column) {
+                super.getTableCellRendererComponent(source, value, selected, focused, row, column);
+                setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 10));
+                if (!selected) {
+                    setBackground(row % 2 == 0 ? SURFACE : ChatPalette.PANEL);
+                }
+                setForeground(TEXT);
+                return this;
+            }
+        };
+        renderer.setFont(font(13, Font.PLAIN));
+        table.setDefaultRenderer(Object.class, renderer);
         table.getColumnModel().getColumn(1).setPreferredWidth(155);
 
         return table;
@@ -209,7 +262,7 @@ public final class ServerFrame extends JFrame {
         JPanel panel = surface(14, 14);
         panel.add(label(title, 16, Font.BOLD, TEXT), BorderLayout.NORTH);
         JScrollPane scroll = new JScrollPane(component);
-        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.setBorder(BorderFactory.createLineBorder(ChatPalette.LINE));
         scroll.getViewport().setBackground(SURFACE);
         panel.add(scroll, BorderLayout.CENTER);
         return panel;
@@ -218,7 +271,8 @@ public final class ServerFrame extends JFrame {
     private static JPanel surface(int vertical, int horizontal) {
         JPanel panel = new JPanel(new BorderLayout(0, 10));
         panel.setBackground(SURFACE);
-        panel.setBorder(BorderFactory.createEmptyBorder(vertical, horizontal, vertical, horizontal));
+        panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(ChatPalette.LINE),
+                BorderFactory.createEmptyBorder(vertical, horizontal, vertical, horizontal)));
         return panel;
     }
 
@@ -236,7 +290,7 @@ public final class ServerFrame extends JFrame {
     private void startServer() {
         showState(State.STARTING, "正在绑定 " + host + ":" + port, false);
         serviceWorker.execute(() -> {
-            ChatServer candidate = new ChatServer(host, port);
+            ChatServer candidate = new ChatServer(host, port, accounts.applicationRoot());
             try {
                 candidate.start();
                 server = candidate;
@@ -342,6 +396,7 @@ public final class ServerFrame extends JFrame {
         statusLabel.setForeground(error ? ERROR : next == State.RUNNING ? ACCENT : MUTED);
         serviceButton.setText(next == State.RUNNING || next == State.STOPPING ? "停止监听" : "启动监听");
         serviceButton.setEnabled(next == State.RUNNING || next == State.STOPPED);
+        serviceButton.setForeground(serviceButton.isEnabled() ? Color.WHITE : MUTED);
         detailLabel.setText(detail);
         detailLabel.setToolTipText(detail);
         detailLabel.setForeground(error ? ERROR : MUTED);

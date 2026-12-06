@@ -98,14 +98,16 @@ public final class ProtocolCodec {
         if (userCount < 0 || userCount > MAX_USERS) {
             throw new ProtocolException("在线昵称数量超出范围：" + userCount);
         }
-        if (type != MessageType.USER_LIST && userCount != 0) {
+        if (type != MessageType.USER_LIST && type != MessageType.GROUP_CREATE
+                && type != MessageType.GROUP_LIST && userCount != 0) {
             throw new ProtocolException("该消息类型不能携带在线昵称列表");
         }
     }
 
     private static int textLimit(MessageType type) {
         return switch (type) {
-            case PUBLIC_SEND, PRIVATE_SEND, CHAT_EVENT -> MAX_TEXT_BYTES;
+            case PUBLIC_SEND, PRIVATE_SEND, CHAT_EVENT, GROUP_SEND -> MAX_TEXT_BYTES;
+            case GROUP_CREATE -> 128;
             default -> MAX_DESCRIPTION_BYTES;
         };
     }

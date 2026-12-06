@@ -31,11 +31,17 @@ public final class LocalAccounts {
 
     private final Path accountDirectory;
     private final Path temporaryDirectory;
+    private final Path applicationRoot;
 
     public LocalAccounts(Path applicationRoot) {
         Path root = applicationRoot.toAbsolutePath().normalize();
+        this.applicationRoot = root;
         accountDirectory = root.resolve("data/im/accounts");
         temporaryDirectory = root.resolve("tmp");
+    }
+
+    public Path applicationRoot() {
+        return applicationRoot;
     }
 
     public Session register(String name) throws IOException {

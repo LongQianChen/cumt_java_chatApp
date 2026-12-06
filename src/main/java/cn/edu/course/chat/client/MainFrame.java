@@ -101,6 +101,7 @@ public final class MainFrame extends JFrame {
     private final LocalAccounts accounts;
     private final ClientPreferences preferences;
     private final Set<String> friends = new TreeSet<>();
+    private final Map<String, String> groups = new LinkedHashMap<>();
     private final Set<String> pinned = new HashSet<>();
     private final Map<String, String> drafts = new LinkedHashMap<>();
     private final Timer draftTimer = new Timer(500, event -> savePreferences());
@@ -128,6 +129,7 @@ public final class MainFrame extends JFrame {
     private final DefaultListModel<String> friendItems = new DefaultListModel<>();
     private final JList<String> friendList = new JList<>(friendItems);
     private final JButton addFriendButton = ChatPalette.button("添加好友", false);
+    private final JButton createGroupButton = ChatPalette.button("创建群聊", true);
     private final JButton removeFriendButton = ChatPalette.button("删除好友", false);
     private final TranscriptArea messagesArea = new TranscriptArea();
     private final JTextArea inputArea = new JTextArea(4, 30);
@@ -182,8 +184,10 @@ public final class MainFrame extends JFrame {
         friends.addAll(saved.friends());
         pinned.addAll(saved.pinned());
         drafts.putAll(saved.drafts());
+        groups.putAll(saved.groups());
         pinned.forEach(model::ensureConversation);
         drafts.keySet().forEach(model::ensureConversation);
+        groups.keySet().forEach(model::ensureConversation);
         draftTimer.setRepeats(false);
         localHostField = new JTextField(localHost, 13);
         hostField = new JTextField(host, 13);
@@ -272,7 +276,11 @@ public final class MainFrame extends JFrame {
             tabs.setFont(ChatPalette.font(13, true));
             tabs.addTab("好友", friendPanel);
             tabs.addTab("在线用户", onlinePanel);
-            contactsPanel.add(addFriendButton, BorderLayout.NORTH);
+            JPanel contactActions = ChatPalette.panel(new GridLayout(1, 2, 6, 0), WHITE);
+            contactActions.setBorder(BorderFactory.createEmptyBorder(8, 8, 6, 8));
+            contactActions.add(addFriendButton);
+            contactActions.add(createGroupButton);
+            contactsPanel.add(contactActions, BorderLayout.NORTH);
             contactsPanel.add(tabs, BorderLayout.CENTER);
         }
 
@@ -420,6 +428,7 @@ public final class MainFrame extends JFrame {
             onDocumentChange(inputArea.getDocument(), this::draftChanged);
             installConversationMenu();
             addFriendButton.addActionListener(event -> showFriendPicker());
+            createGroupButton.addActionListener(event -> showGroupCreator());
             removeFriendButton.addActionListener(event -> removeSelectedFriend());
             friendList.addListSelectionListener(event -> refreshControls());
             friendList.addMouseListener(new MouseAdapter() {
@@ -545,7 +554,8 @@ public final class MainFrame extends JFrame {
                 refreshControls();
                 try {
                     List<String> candidates = get().stream().map(LocalAccounts.RegisteredAccount::name)
-                            .filter(name -> !name.equals(ownNickname) && !friends.contains(name)).toList();
+                            .filter(name -> online.contains(name) && !name.equals(ownNickname)
+                                    && !friends.contains(name)).toList();
                     if (candidates.isEmpty()) {
                         feedback("当前没有可添加的账号", false);
                         return;
@@ -565,11 +575,8 @@ public final class MainFrame extends JFrame {
                             return;
                         }
                         String name = choices.getSelectedValue();
-                        friends.add(name);
-                        rebuildFriends();
-                        friendList.setSelectedValue(name, true);
-                        preferencesChanged();
-                        feedback("已添加好友：" + name, false);
+                        connection.requestFriend(name);
+                        feedback("已向「" + name + "」发送好友请求，等待对方同意", false);
                     }
                 } catch (ExecutionException failure) {
                     feedback("读取账号失败：" + errorMessage(failure), true);
@@ -579,6 +586,41 @@ public final class MainFrame extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    private void showGroupCreator() {
+        if (state != ChatConnection.State.CONNECTED) {
+            feedback("连接后才能创建群聊", true);
+            return;
+        }
+        List<String> candidates = online.stream().filter(name -> !name.equals(ownNickname)).sorted().toList();
+        if (candidates.isEmpty()) {
+            feedback("需要至少一位在线成员才能创建群聊", true);
+            return;
+        }
+        JTextField groupName = new JTextField();
+        groupName.setFont(ChatPalette.font(14, false));
+        JList<String> members = new JList<>(candidates.toArray(String[]::new));
+        members.setCellRenderer(new ChatCell(false));
+        members.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
+        members.setVisibleRowCount(Math.min(7, candidates.size()));
+        JPanel fields = ChatPalette.panel(new BorderLayout(0, 8), WHITE);
+        fields.add(new JLabel("群名称"), BorderLayout.NORTH);
+        fields.add(groupName, BorderLayout.CENTER);
+        fields.add(ChatPalette.scroll(members, WHITE), BorderLayout.SOUTH);
+        int answer = JOptionPane.showConfirmDialog(this, fields, "创建群聊",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (answer != JOptionPane.OK_OPTION || closing) {
+            return;
+        }
+        try {
+            long requestId = connection.createGroup(groupName.getText(), members.getSelectedValuesList());
+            pending.put(requestId, new Pending("GROUP_CREATE", groupName.getText(), false));
+            refreshPending();
+            feedback("正在创建群聊", false);
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            feedback(exception.getMessage(), true);
+        }
     }
 
     private void removeSelectedFriend() {
@@ -684,7 +726,7 @@ public final class MainFrame extends JFrame {
     }
 
     private ClientPreferences.State preferencesState() {
-        return new ClientPreferences.State(friends, pinned, drafts);
+        return new ClientPreferences.State(friends, pinned, drafts, groups);
     }
 
     private void savePreferences() {
@@ -1011,6 +1053,9 @@ public final class MainFrame extends JFrame {
                 rebuildConversationList();
                 renderConversation();
             }
+            case FRIEND_REQUEST -> receiveFriendRequest(frame);
+            case FRIEND_DECISION -> receiveFriendDecision(frame);
+            case GROUP_LIST -> receiveGroup(frame);
             case NOTICE -> {
                 notices.add(frame);
                 if (notices.size() > 500) {
@@ -1040,6 +1085,56 @@ public final class MainFrame extends JFrame {
         }
     }
 
+    private void receiveFriendRequest(Frame frame) {
+        if (accounts == null || !frame.to().equals(ownNickname) || frame.from().isBlank()
+                || friends.contains(frame.from())) {
+            return;
+        }
+        int answer = JOptionPane.showConfirmDialog(this,
+                "「" + frame.from() + "」请求添加你为好友，是否同意？", "好友请求",
+                JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+        try {
+            connection.decideFriendRequest(frame.from(), answer == JOptionPane.YES_OPTION);
+            feedback(answer == JOptionPane.YES_OPTION ? "正在确认好友关系" : "已拒绝好友请求", false);
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            feedback(exception.getMessage(), true);
+        }
+    }
+
+    private void receiveFriendDecision(Frame frame) {
+        if (frame.text().equals("ACCEPTED")) {
+            String friend = frame.requestId() > 0 ? frame.to() : frame.from();
+            if (!friend.equals(ownNickname) && friends.add(friend)) {
+                rebuildFriends();
+                preferencesChanged();
+            }
+            feedback("你和「" + friend + "」已成为好友", false);
+        } else if (frame.text().equals("DECLINED")) {
+            feedback(frame.requestId() > 0 ? "已拒绝「" + frame.to() + "」的好友请求"
+                    : "「" + frame.from() + "」拒绝了好友请求", false);
+        }
+    }
+
+    private void receiveGroup(Frame frame) {
+        if (!frame.to().startsWith("GROUP:") || frame.from().isBlank()) {
+            return;
+        }
+        String previous = groups.put(frame.to(), frame.from());
+        model.ensureConversation(frame.to());
+        if (!frame.to().equals(previous)) {
+            preferencesChanged();
+            rebuildConversationList();
+            feedback("已加入群聊「" + frame.from() + "」", false);
+        }
+        if (frame.requestId() > 0) {
+            Pending creating = pending.remove(frame.requestId());
+            if (creating != null && creating.recipient().equals("GROUP_CREATE")) {
+                selectConversation(frame.to());
+                feedback("群聊「" + frame.from() + "」创建成功", false);
+            }
+        }
+    }
+
     private void send() {
         if (!canSend()) {
             feedback(state == ChatConnection.State.CONNECTED ? "当前私聊对象已经离线" : "请连接服务端后发送", true);
@@ -1064,7 +1159,8 @@ public final class MainFrame extends JFrame {
 
     private boolean canSend() {
         return !loading && !closing && state == ChatConnection.State.CONNECTED
-                && (model.active().equals("PUBLIC") || online.contains(model.active()));
+                && (model.active().equals("PUBLIC") || model.active().startsWith("GROUP:")
+                || online.contains(model.active()));
     }
 
     private void refreshControls() {
@@ -1090,11 +1186,14 @@ public final class MainFrame extends JFrame {
         onlineTitle.setText("在线用户 · " + online.size());
         if (accounts != null) {
             addFriendButton.setEnabled(!closing && !readingAccounts);
+            createGroupButton.setEnabled(!closing && state == ChatConnection.State.CONNECTED);
             removeFriendButton.setEnabled(!closing && friendList.getSelectedValue() != null);
             friendList.repaint();
         }
-        conversationLabel.setText(model.active().equals("PUBLIC") ? "公共聊天室"
-                : "私聊 · " + model.active() + (online.contains(model.active()) ? "" : "（对方离线）"));
+        String active = model.active();
+        conversationLabel.setText(active.equals("PUBLIC") ? "公共聊天室"
+                : active.startsWith("GROUP:") ? "群聊 · " + groups.getOrDefault(active, "群聊")
+                : "私聊 · " + active + (online.contains(active) ? "" : "（对方离线）"));
     }
 
     private void rebuildConversationList() {
@@ -1102,11 +1201,18 @@ public final class MainFrame extends JFrame {
         conversationItems.clear();
         String query = sessionQuery.getText().strip().toLowerCase(Locale.ROOT);
         model.conversations().stream()
-                .filter(key -> (key.equals("PUBLIC") ? "公共聊天室" : key).toLowerCase(Locale.ROOT).contains(query))
+                .filter(key -> conversationName(key).toLowerCase(Locale.ROOT).contains(query))
                 .sorted(Comparator.comparingInt(key -> key.equals(ConversationModel.PUBLIC) ? 0 : pinned.contains(key) ? 1 : 2))
                 .forEach(conversationItems::addElement);
         conversationList.setSelectedValue(model.active(), true);
         rebuildingConversations = false;
+    }
+
+    private String conversationName(String key) {
+        if (key.equals(ConversationModel.PUBLIC)) {
+            return "公共聊天室";
+        }
+        return key.startsWith("GROUP:") ? groups.getOrDefault(key, "群聊") : key;
     }
 
     private void renderConversation() {
@@ -1240,11 +1346,12 @@ public final class MainFrame extends JFrame {
             this.selected = selected;
             String key = (String) value;
             boolean lobby = key.equals("PUBLIC");
+            boolean group = key.startsWith("GROUP:");
             boolean here = online.contains(key);
-            setIcon(new Avatar(lobby ? "群" : firstSymbol(key),
-                    lobby || here ? ACCENT : new Color(0x75877F), conversation ? 32 : 26));
-            String name = lobby ? "公共聊天室" : key;
-            String state = conversation ? (lobby || here ? "" : "（离线）")
+            setIcon(new Avatar(lobby || group ? "群" : firstSymbol(key),
+                    lobby || group || here ? ACCENT : new Color(0x75877F), conversation ? 32 : 26));
+            String name = conversation ? conversationName(key) : key;
+            String state = conversation ? (lobby || group || here ? "" : "（离线）")
                     : (key.equals(ownNickname) ? "（自己）" : here ? "" : "（离线）");
             int unread = conversation ? model.unread(key) : 0;
             String marker = conversation && pinned.contains(key) ? " · 置顶" : "";
@@ -1363,8 +1470,13 @@ public final class MainFrame extends JFrame {
             case "NOT_JOINED" -> "尚未加入聊天室";
             case "ALREADY_JOINED" -> "当前连接已经加入聊天室";
             case "TEXT_INVALID" -> "正文须为 1～2000 个字符，且不能只有空白";
-            case "USER_OFFLINE" -> "私聊对象已经离线";
+            case "USER_OFFLINE" -> "对方当前不在线，无法完成此操作";
             case "SELF_PRIVATE" -> "不能私聊自己";
+            case "FRIEND_REQUEST_PENDING" -> "好友请求已经发送，请等待对方处理";
+            case "FRIEND_REQUEST_MISSING" -> "好友请求已失效，请重新发送";
+            case "GROUP_INVALID" -> "群名称或成员选择无效，群成员须为在线账号";
+            case "GROUP_FORBIDDEN" -> "当前账号不属于此群聊";
+            case "GROUP_STORAGE_FAILED" -> "群资料保存失败，请检查项目目录权限";
             case "BAD_REQUEST" -> "请求格式无效";
             default -> "服务端返回错误：" + code;
         };

@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** 服务端只保存在线连接与待发送帧。 */
+/** 服务端管理在线连接、群组资料与待发送帧。 */
 public final class ChatServer implements AutoCloseable {
     public record Options(int maxConnections, int queueCapacity, long handshakeMillis,
                           long idleMillis, long checkMillis) {
@@ -67,10 +67,14 @@ public final class ChatServer implements AutoCloseable {
     private final String host;
     private final int requestedPort;
     private final Options options;
+    private final GroupStore groupStore;
     private final Object registryLock = new Object();
     private final Object startLock = new Object();
+    private final Object groupCreationLock = new Object();
     private final Set<Session> sessions = new LinkedHashSet<>();
     private final Map<String, Session> joined = new LinkedHashMap<>();
+    private final Map<String, Set<String>> pendingFriendRequests = new LinkedHashMap<>();
+    private final Map<String, GroupStore.ChatGroup> groups = new LinkedHashMap<>();
     private final ArrayDeque<String> pendingNotices = new ArrayDeque<>();
     private final ArrayDeque<ServerEvent> recentEvents = new ArrayDeque<>(RECENT_EVENT_LIMIT);
     private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
@@ -86,10 +90,18 @@ public final class ChatServer implements AutoCloseable {
     private long privateMessages;
 
     public ChatServer(String host, int port) {
-        this(host, port, Options.defaults());
+        this(host, port, Options.defaults(), null);
     }
 
     public ChatServer(String host, int port, Options options) {
+        this(host, port, options, null);
+    }
+
+    public ChatServer(String host, int port, java.nio.file.Path applicationRoot) {
+        this(host, port, Options.defaults(), new GroupStore(applicationRoot));
+    }
+
+    private ChatServer(String host, int port, Options options, GroupStore groupStore) {
         if (host == null || host.isBlank()) {
             throw new IllegalArgumentException("监听地址不能为空");
         }
@@ -102,12 +114,16 @@ public final class ChatServer implements AutoCloseable {
         this.host = host;
         this.requestedPort = port;
         this.options = options;
+        this.groupStore = groupStore;
     }
 
     public void start() throws IOException {
         synchronized (startLock) {
             if (started || closing.get()) {
                 throw new IllegalStateException("服务端已经启动或关闭");
+            }
+            if (groupStore != null) {
+                groups.putAll(groupStore.load());
             }
             ServerSocket socket = new ServerSocket();
             try {
@@ -240,13 +256,18 @@ public final class ChatServer implements AutoCloseable {
     }
 
     private void handle(Session session, Frame request) {
+        if (request.type() == MessageType.GROUP_CREATE) {
+            createGroup(session, request);
+            return;
+        }
         List<Session> closingSessions = new ArrayList<>();
         synchronized (registryLock) {
             if (session.closed) {
                 return;
             }
             session.lastFrameAt = System.nanoTime();
-            if (request.requestId() <= 0 || !request.users().isEmpty()
+            if (request.requestId() <= 0 || (request.type() != MessageType.GROUP_CREATE
+                    && !request.users().isEmpty())
                     || !isRequestType(request.type())) {
                 errorLocked(session, request.requestId(), "BAD_REQUEST", closingSessions);
             } else if (request.type() == MessageType.JOIN) {
@@ -257,6 +278,9 @@ public final class ChatServer implements AutoCloseable {
                 switch (request.type()) {
                     case PUBLIC_SEND -> publicLocked(session, request, closingSessions);
                     case PRIVATE_SEND -> privateLocked(session, request, closingSessions);
+                    case FRIEND_REQUEST -> friendRequestLocked(session, request, closingSessions);
+                    case FRIEND_DECISION -> friendDecisionLocked(session, request, closingSessions);
+                    case GROUP_SEND -> groupLocked(session, request, closingSessions);
                     case PING -> {
                         if (validControl(request)) {
                             enqueueLocked(session, response(MessageType.PONG, request.requestId(),
@@ -283,7 +307,9 @@ public final class ChatServer implements AutoCloseable {
     private static boolean isRequestType(MessageType type) {
         return type == MessageType.JOIN || type == MessageType.PUBLIC_SEND
                 || type == MessageType.PRIVATE_SEND || type == MessageType.LEAVE
-                || type == MessageType.PING;
+                || type == MessageType.PING || type == MessageType.FRIEND_REQUEST
+                || type == MessageType.FRIEND_DECISION || type == MessageType.GROUP_CREATE
+                || type == MessageType.GROUP_SEND;
     }
 
     private static boolean validControl(Frame frame) {
@@ -320,6 +346,11 @@ public final class ChatServer implements AutoCloseable {
         session.nickname = nickname;
         session.joinedAt = Instant.now();
         joined.put(nickname, session);
+        for (GroupStore.ChatGroup group : groups.values()) {
+            if (group.members().contains(nickname)) {
+                enqueueLocked(session, groupFrame(group, 0), closingSessions);
+            }
+        }
         recordEvent(nickname + " 已加入 · " + session.remoteEndpoint);
         queuePresenceLocked(nickname + " 已加入公共聊天室");
     }
@@ -375,6 +406,181 @@ public final class ChatServer implements AutoCloseable {
                 messageId, session.nickname, target, request.text(), List.of()), closingSessions);
     }
 
+    private void friendRequestLocked(Session session, Frame request, List<Session> closingSessions) {
+        if (request.serverTime() != 0 || !request.messageId().isEmpty() || !request.from().isEmpty()
+                || !request.text().isEmpty()) {
+            errorLocked(session, request.requestId(), "BAD_REQUEST", closingSessions);
+            return;
+        }
+        String target;
+        try {
+            target = Validation.nickname(request.to());
+        } catch (IllegalArgumentException exception) {
+            errorLocked(session, request.requestId(), "BAD_REQUEST", closingSessions);
+            return;
+        }
+        Session recipient = joined.get(target);
+        if (recipient == null) {
+            errorLocked(session, request.requestId(), "USER_OFFLINE", closingSessions);
+            return;
+        }
+        if (target.equals(session.nickname)) {
+            errorLocked(session, request.requestId(), "SELF_PRIVATE", closingSessions);
+            return;
+        }
+        Set<String> requesters = pendingFriendRequests.computeIfAbsent(target, ignored -> new LinkedHashSet<>());
+        if (!requesters.add(session.nickname)) {
+            errorLocked(session, request.requestId(), "FRIEND_REQUEST_PENDING", closingSessions);
+            return;
+        }
+        enqueueLocked(recipient, response(MessageType.FRIEND_REQUEST, 0,
+                session.nickname, target, "", List.of()), closingSessions);
+        enqueueLocked(session, response(MessageType.NOTICE, request.requestId(), SYSTEM,
+                target, "好友请求已发送", List.of()), closingSessions);
+    }
+
+    private void friendDecisionLocked(Session session, Frame request, List<Session> closingSessions) {
+        if (request.serverTime() != 0 || !request.messageId().isEmpty() || !request.from().isEmpty()
+                || !(request.text().equals("ACCEPT") || request.text().equals("DECLINE"))) {
+            errorLocked(session, request.requestId(), "BAD_REQUEST", closingSessions);
+            return;
+        }
+        String requester;
+        try {
+            requester = Validation.nickname(request.to());
+        } catch (IllegalArgumentException exception) {
+            errorLocked(session, request.requestId(), "BAD_REQUEST", closingSessions);
+            return;
+        }
+        Set<String> requesters = pendingFriendRequests.get(session.nickname);
+        if (requesters == null || !requesters.contains(requester)) {
+            errorLocked(session, request.requestId(), "FRIEND_REQUEST_MISSING", closingSessions);
+            return;
+        }
+        Session origin = joined.get(requester);
+        if (origin == null && request.text().equals("ACCEPT")) {
+            errorLocked(session, request.requestId(), "USER_OFFLINE", closingSessions);
+            return;
+        }
+        requesters.remove(requester);
+        if (requesters.isEmpty()) {
+            pendingFriendRequests.remove(session.nickname);
+        }
+        String decision = request.text().equals("ACCEPT") ? "ACCEPTED" : "DECLINED";
+        enqueueLocked(session, response(MessageType.FRIEND_DECISION, request.requestId(),
+                session.nickname, requester, decision, List.of()), closingSessions);
+        if (origin != null) {
+            enqueueLocked(origin, response(MessageType.FRIEND_DECISION, 0,
+                    session.nickname, requester, decision, List.of()), closingSessions);
+        }
+    }
+
+    private void createGroup(Session session, Frame request) {
+        synchronized (groupCreationLock) {
+            List<Session> closingSessions = new ArrayList<>();
+            GroupStore.ChatGroup group = null;
+            Map<String, GroupStore.ChatGroup> snapshot = null;
+            String failure = null;
+            synchronized (registryLock) {
+                if (session.closed || session.nickname == null) {
+                    failure = "NOT_JOINED";
+                } else {
+                    String name = request.text().strip();
+                    if (request.requestId() <= 0 || request.serverTime() != 0
+                            || !request.messageId().isEmpty() || !request.from().isEmpty()
+                            || !request.to().isEmpty() || name.isEmpty()
+                            || name.codePointCount(0, name.length()) > 32
+                            || request.users().isEmpty() || request.users().size() > 9
+                            || new LinkedHashSet<>(request.users()).size() != request.users().size()
+                            || groups.size() >= 64) {
+                        failure = "GROUP_INVALID";
+                    } else {
+                        LinkedHashSet<String> members = new LinkedHashSet<>();
+                        members.add(session.nickname);
+                        for (String requestedName : request.users()) {
+                            String member;
+                            try {
+                                member = Validation.nickname(requestedName);
+                            } catch (IllegalArgumentException invalid) {
+                                failure = "GROUP_INVALID";
+                                break;
+                            }
+                            if (member.equals(session.nickname) || !joined.containsKey(member)) {
+                                failure = "USER_OFFLINE";
+                                break;
+                            }
+                            members.add(member);
+                        }
+                        if (failure == null) {
+                            String id = "GROUP:" + UUID.randomUUID();
+                            group = new GroupStore.ChatGroup(id, name, members);
+                            groups.put(id, group);
+                            snapshot = new LinkedHashMap<>(groups);
+                        }
+                    }
+                }
+                if (failure != null) {
+                    errorLocked(session, request.requestId(), failure, closingSessions);
+                }
+            }
+            if (failure != null) {
+                finishClosing(closingSessions);
+                return;
+            }
+            if (groupStore != null) {
+                try {
+                    groupStore.save(snapshot);
+                } catch (IOException saveFailure) {
+                    synchronized (registryLock) {
+                        groups.remove(group.id(), group);
+                        errorLocked(session, request.requestId(), "GROUP_STORAGE_FAILED", closingSessions);
+                    }
+                    finishClosing(closingSessions);
+                    log("保存群组资料失败：" + saveFailure.getMessage());
+                    return;
+                }
+            }
+            synchronized (registryLock) {
+                for (String member : group.members()) {
+                    Session recipient = joined.get(member);
+                    if (recipient != null) {
+                        enqueueLocked(recipient, groupFrame(group,
+                                recipient == session ? request.requestId() : 0), closingSessions);
+                    }
+                }
+                recordEvent("创建群聊「" + group.name() + "」，成员 " + group.members().size() + " 人");
+            }
+            finishClosing(closingSessions);
+        }
+    }
+
+    private void groupLocked(Session session, Frame request, List<Session> closingSessions) {
+        GroupStore.ChatGroup group = groups.get(request.to());
+        if (group == null || !group.members().contains(session.nickname)) {
+            errorLocked(session, request.requestId(), "GROUP_FORBIDDEN", closingSessions);
+            return;
+        }
+        if (!validTextLocked(session, request, closingSessions)) {
+            return;
+        }
+        groupMessages++;
+        long time = System.currentTimeMillis();
+        String messageId = UUID.randomUUID().toString();
+        for (String nickname : group.members()) {
+            Session recipient = joined.get(nickname);
+            if (recipient != null) {
+                enqueueLocked(recipient, new Frame(MessageType.CHAT_EVENT,
+                        recipient == session ? request.requestId() : 0, time, messageId,
+                        session.nickname, group.id(), request.text(), List.of()), closingSessions);
+            }
+        }
+    }
+
+    private static Frame groupFrame(GroupStore.ChatGroup group, long requestId) {
+        return response(MessageType.GROUP_LIST, requestId, group.name(),
+                group.id(), "", List.copyOf(group.members()));
+    }
+
     private boolean validTextLocked(Session session, Frame request, List<Session> closingSessions) {
         try {
             Validation.text(request.text());
@@ -395,6 +601,7 @@ public final class ChatServer implements AutoCloseable {
                                   String to, String text, List<String> users) {
         return new Frame(type, requestId, System.currentTimeMillis(), "", from, to, text, users);
     }
+
 
     private boolean enqueueLocked(Session session, Frame frame, List<Session> closingSessions) {
         if (session.closed) {
@@ -433,6 +640,8 @@ public final class ChatServer implements AutoCloseable {
         session.outgoing.clear();
         closingSessions.add(session);
         if (session.nickname != null && joined.remove(session.nickname, session) && running) {
+            pendingFriendRequests.remove(session.nickname);
+            pendingFriendRequests.values().forEach(requesters -> requesters.remove(session.nickname));
             queuePresenceLocked(session.nickname + " 已离开公共聊天室");
         }
     }

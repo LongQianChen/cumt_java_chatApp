@@ -17,10 +17,11 @@ final class ClientPreferencesTest {
             Path second = Files.createDirectory(root.resolve("account-12"));
             var settings = new ClientPreferences(first, root);
             var saved = new ClientPreferences.State(Set.of("丰川祥子"), Set.of("莫菲斯"),
-                    Map.of("PUBLIC", "群聊草稿", "莫菲斯", "私聊草稿\n第二行😀"));
+                    Map.of("PUBLIC", "公共聊天草稿", "莫菲斯", "私聊草稿\n第二行😀"),
+                    Map.of("GROUP:550e8400-e29b-41d4-a716-446655440000", "开发讨论"));
             settings.save(saved);
             if (!saved.equals(new ClientPreferences(first, root).load())) {
-                throw new AssertionError("好友、置顶和 Unicode 草稿应能从文件完整读取");
+                throw new AssertionError("好友、置顶、群组和 Unicode 草稿应能从文件完整读取");
             }
             if (!new ClientPreferences(second, root).load().friends().isEmpty()) {
                 throw new AssertionError("另一账号应独立读取设置");

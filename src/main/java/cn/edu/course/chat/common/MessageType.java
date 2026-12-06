@@ -11,7 +11,12 @@ public enum MessageType {
     ERROR(8),
     LEAVE(9),
     PING(10),
-    PONG(11);
+    PONG(11),
+    FRIEND_REQUEST(12),
+    FRIEND_DECISION(13),
+    GROUP_CREATE(14),
+    GROUP_SEND(15),
+    GROUP_LIST(16);
 
     private final int code;
 

@@ -44,6 +44,7 @@ public final class ClientPreferences {
         Set<String> friends = new TreeSet<>();
         Set<String> pinned = new TreeSet<>();
         Map<String, String> drafts = new LinkedHashMap<>();
+        Map<String, String> groups = new LinkedHashMap<>();
         try {
             for (String key : properties.stringPropertyNames()) {
                 if (key.startsWith("friend.")) {
@@ -52,13 +53,19 @@ public final class ClientPreferences {
                     pinned.add(Validation.nickname(key.substring("pin.".length())));
                 } else if (key.startsWith("draft.")) {
                     String conversation = key.substring("draft.".length());
-                    if (!ConversationModel.PUBLIC.equals(conversation)) {
+                    if (!ConversationModel.PUBLIC.equals(conversation) && !conversation.startsWith("GROUP:")) {
                         Validation.nickname(conversation);
                     }
                     drafts.put(conversation, properties.getProperty(key));
+                } else if (key.startsWith("group.")) {
+                    String id = key.substring("group.".length());
+                    if (!id.matches("GROUP:[0-9a-fA-F-]{36}")) {
+                        throw new IllegalArgumentException("群组编号无效");
+                    }
+                    groups.put(id, properties.getProperty(key));
                 }
             }
-            return new State(friends, pinned, drafts);
+            return new State(friends, pinned, drafts, groups);
         } catch (IllegalArgumentException invalid) {
             throw new IOException("会话设置内容无效", invalid);
         }
@@ -69,6 +76,7 @@ public final class ClientPreferences {
         state.friends().forEach(name -> properties.setProperty("friend." + name, "true"));
         state.pinned().forEach(name -> properties.setProperty("pin." + name, "true"));
         state.drafts().forEach((name, draft) -> properties.setProperty("draft." + name, draft));
+        state.groups().forEach((id, name) -> properties.setProperty("group." + id, name));
         Files.createDirectories(temporaryRoot);
         Path temporary = Files.createTempFile(temporaryRoot, "qingchat-preferences-", ".tmp");
         try {
@@ -84,12 +92,25 @@ public final class ClientPreferences {
         }
     }
 
-    public record State(Set<String> friends, Set<String> pinned, Map<String, String> drafts) {
+    public record State(Set<String> friends, Set<String> pinned, Map<String, String> drafts,
+                        Map<String, String> groups) {
+        public State(Set<String> friends, Set<String> pinned, Map<String, String> drafts) {
+            this(friends, pinned, drafts, Map.of());
+        }
+
         public State {
             friends = Set.copyOf(friends);
             pinned = Set.copyOf(pinned);
             drafts = Map.copyOf(drafts);
+            groups = Map.copyOf(groups);
+            groups.forEach((id, name) -> {
+                if (!id.matches("GROUP:[0-9a-fA-F-]{36}") || name == null || name.isBlank()
+                        || name.codePointCount(0, name.length()) > 32) {
+                    throw new IllegalArgumentException("群组设置无效");
+                }
+            });
             if (friends.size() > MAX_ITEMS || pinned.size() > MAX_ITEMS || drafts.size() > MAX_ITEMS
+                    || groups.size() > MAX_ITEMS
                     || drafts.values().stream().anyMatch(text -> text.length() > MAX_DRAFT_CHARS)) {
                 throw new IllegalArgumentException("会话设置超过容量限制");
             }

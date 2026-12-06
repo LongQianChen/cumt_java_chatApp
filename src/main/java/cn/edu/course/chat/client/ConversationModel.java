@@ -94,6 +94,7 @@ public final class ConversationModel {
 
     static String conversationKey(Frame frame, String ownNickname) {
         return PUBLIC.equals(frame.to()) ? PUBLIC
+                : frame.to().startsWith("GROUP:") ? frame.to()
                 : frame.from().equals(ownNickname) ? frame.to() : frame.from();
     }
 
