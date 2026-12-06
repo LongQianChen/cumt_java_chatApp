@@ -43,6 +43,7 @@ public final class ServerTest {
     public static void run() throws Exception {
         System.out.println("ServerTest：显式启用 127.0.0.1 开发回环自测，不代替指定 IP 验收");
         sourceBoundEndpoints();
+        dashboardSnapshot();
         joinAndRouting();
         framingAndIsolation();
         capacityAndTimeouts();
@@ -206,6 +207,42 @@ public final class ServerTest {
                     "错误私聊不能生成成功消息");
         }
         System.out.println("ServerTest：A02～A08 的服务端自动部分、A19、A25 通过");
+    }
+
+    private static void dashboardSnapshot() throws Exception {
+        try (ChatServer server = started();
+             Peer alpha = joined(server, "DashboardA");
+             Peer beta = joined(server, "DashboardB")) {
+            ChatServer.Snapshot connected = server.snapshot();
+            check(connected.running() && connected.endpoint().equals(HOST + ":" + server.port())
+                    && connected.activeConnections() == 2 && connected.maxConnections() == 10,
+                    "监控界面应获得实际监听端点和连接数量");
+            check(connected.onlineUsers().stream().anyMatch(user -> user.nickname().equals("DashboardB")
+                            && user.remoteEndpoint().equals(HOST + ":" + beta.socket.getLocalPort())
+                            && user.joinedAt() != null),
+                    "在线用户应显示真实来源端点及加入时间");
+
+            alpha.send(Frame.request(MessageType.PUBLIC_SEND, 2, "", "PUBLIC", "监控群聊测试正文"));
+            beta.awaitChat("监控群聊测试正文");
+            beta.send(Frame.request(MessageType.PRIVATE_SEND, 2, "", "DashboardA", "监控私聊测试正文"));
+            alpha.awaitChat("监控私聊测试正文");
+            alpha.send(Frame.request(MessageType.PRIVATE_SEND, 3, "", "Offline", "未被接收的私聊"));
+            alpha.awaitError(3, "USER_OFFLINE");
+            ChatServer.Snapshot routed = server.snapshot();
+            check(routed.groupMessages() == 1 && routed.privateMessages() == 1
+                    && connected.groupMessages() == 0 && connected.privateMessages() == 0,
+                    "监控计数每条成功消息只增加一次，旧快照保持原值");
+            check(routed.recentEvents().stream().anyMatch(event -> event.text().contains("已加入"))
+                            && routed.recentEvents().stream().noneMatch(event -> event.text().contains("测试正文")),
+                    "事件应记录加入信息，且不显示聊天正文");
+
+            beta.send(Frame.request(MessageType.LEAVE, 3, "", "", ""));
+            alpha.awaitUsers(Set.of("DashboardA"));
+            ChatServer.Snapshot remaining = server.snapshot();
+            check(remaining.activeConnections() == 1 && remaining.onlineUsers().size() == 1
+                    && connected.onlineUsers().size() == 2, "用户下线后新监控快照应移除该连接");
+        }
+        System.out.println("ServerTest：服务端监控的真实端点、用户、消息计数和事件通过");
     }
 
     private static void framingAndIsolation() throws Exception {

@@ -11,6 +11,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -47,9 +48,21 @@ public final class ChatServer implements AutoCloseable {
         }
     }
 
+    public record OnlineUser(String nickname, String remoteEndpoint, Instant joinedAt) {
+    }
+
+    public record ServerEvent(Instant time, String text) {
+    }
+
+    public record Snapshot(boolean running, String endpoint, long uptimeSeconds, int activeConnections,
+                           int maxConnections, long groupMessages, long privateMessages,
+                           List<OnlineUser> onlineUsers, List<ServerEvent> recentEvents) {
+    }
+
     private static final String PUBLIC = "PUBLIC";
     private static final String SYSTEM = "SYSTEM";
     private static final long CLOSE_WAIT_MILLIS = 3_000;
+    private static final int RECENT_EVENT_LIMIT = 160;
 
     private final String host;
     private final int requestedPort;
@@ -59,6 +72,7 @@ public final class ChatServer implements AutoCloseable {
     private final Set<Session> sessions = new LinkedHashSet<>();
     private final Map<String, Session> joined = new LinkedHashMap<>();
     private final ArrayDeque<String> pendingNotices = new ArrayDeque<>();
+    private final ArrayDeque<ServerEvent> recentEvents = new ArrayDeque<>(RECENT_EVENT_LIMIT);
     private final Set<Thread> workers = ConcurrentHashMap.newKeySet();
     private final AtomicLong sessionSequence = new AtomicLong();
     private final AtomicBoolean closing = new AtomicBoolean();
@@ -66,6 +80,10 @@ public final class ChatServer implements AutoCloseable {
     private volatile ServerSocket listener;
     private volatile boolean running;
     private boolean started;
+    private volatile long startedAtNanos;
+    private volatile long stoppedAtNanos;
+    private long groupMessages;
+    private long privateMessages;
 
     public ChatServer(String host, int port) {
         this(host, port, Options.defaults());
@@ -103,6 +121,7 @@ public final class ChatServer implements AutoCloseable {
                 }
                 throw exception;
             }
+            startedAtNanos = System.nanoTime();
             listener = socket;
             started = true;
             running = true;
@@ -128,7 +147,10 @@ public final class ChatServer implements AutoCloseable {
         if (socket == null) {
             throw new IllegalStateException("服务端尚未启动");
         }
-        InetSocketAddress address = (InetSocketAddress) socket.getLocalSocketAddress();
+        return endpoint((InetSocketAddress) socket.getLocalSocketAddress());
+    }
+
+    private static String endpoint(InetSocketAddress address) {
         String actualHost = address.getAddress().getHostAddress();
         return (actualHost.contains(":") ? "[" + actualHost + "]" : actualHost)
                 + ":" + address.getPort();
@@ -136,6 +158,24 @@ public final class ChatServer implements AutoCloseable {
 
     public void awaitTermination() throws InterruptedException {
         terminated.await();
+    }
+
+    public Snapshot snapshot() {
+        synchronized (registryLock) {
+            boolean listening = running;
+            long stopped = stoppedAtNanos;
+            long uptime = listener == null ? 0 : Math.max(0, TimeUnit.NANOSECONDS.toSeconds(
+                    (stopped == 0 ? System.nanoTime() : stopped) - startedAtNanos));
+            List<OnlineUser> users = joined.values().stream()
+                    .map(session -> new OnlineUser(session.nickname, session.remoteEndpoint, session.joinedAt))
+                    .toList();
+            List<ServerEvent> events;
+            synchronized (recentEvents) {
+                events = List.copyOf(recentEvents);
+            }
+            return new Snapshot(listening, listener == null ? "" : endpoint(), uptime, sessions.size(),
+                    options.maxConnections(), groupMessages, privateMessages, users, events);
+        }
     }
 
     private void acceptLoop() {
@@ -278,7 +318,9 @@ public final class ChatServer implements AutoCloseable {
             return;
         }
         session.nickname = nickname;
+        session.joinedAt = Instant.now();
         joined.put(nickname, session);
+        recordEvent(nickname + " 已加入 · " + session.remoteEndpoint);
         queuePresenceLocked(nickname + " 已加入公共聊天室");
     }
 
@@ -290,6 +332,7 @@ public final class ChatServer implements AutoCloseable {
         if (!validTextLocked(session, request, closingSessions)) {
             return;
         }
+        groupMessages++;
         long time = System.currentTimeMillis();
         String messageId = UUID.randomUUID().toString();
         for (Session recipient : List.copyOf(joined.values())) {
@@ -323,6 +366,7 @@ public final class ChatServer implements AutoCloseable {
             errorLocked(session, request.requestId(), "USER_OFFLINE", closingSessions);
             return;
         }
+        privateMessages++;
         long time = System.currentTimeMillis();
         String messageId = UUID.randomUUID().toString();
         enqueueLocked(recipient, new Frame(MessageType.CHAT_EVENT, 0, time, messageId,
@@ -435,6 +479,7 @@ public final class ChatServer implements AutoCloseable {
             if (!closing.compareAndSet(false, true)) {
                 return;
             }
+            stoppedAtNanos = System.nanoTime();
             running = false;
         }
         try {
@@ -486,7 +531,7 @@ public final class ChatServer implements AutoCloseable {
         }
     }
 
-    private static void closeSocket(Socket socket) {
+    private void closeSocket(Socket socket) {
         try {
             socket.close();
         } catch (IOException exception) {
@@ -494,12 +539,23 @@ public final class ChatServer implements AutoCloseable {
         }
     }
 
-    private static void log(String message) {
+    private void log(String message) {
+        recordEvent(message);
         System.out.println("[服务端] " + message);
+    }
+
+    private void recordEvent(String message) {
+        synchronized (recentEvents) {
+            if (recentEvents.size() == RECENT_EVENT_LIMIT) {
+                recentEvents.removeFirst();
+            }
+            recentEvents.addLast(new ServerEvent(Instant.now(), message));
+        }
     }
 
     private final class Session {
         private final Socket socket;
+        private final String remoteEndpoint;
         private final InputStream input;
         private final OutputStream output;
         private final ArrayBlockingQueue<Frame> outgoing =
@@ -510,10 +566,12 @@ public final class ChatServer implements AutoCloseable {
         private volatile long lastFrameAt = acceptedAt;
         private volatile boolean closed;
         private String nickname;
+        private Instant joinedAt;
         private String closeReason;
 
         private Session(Socket socket) throws IOException {
             this.socket = socket;
+            remoteEndpoint = endpoint((InetSocketAddress) socket.getRemoteSocketAddress());
             input = socket.getInputStream();
             output = socket.getOutputStream();
             long id = sessionSequence.incrementAndGet();
