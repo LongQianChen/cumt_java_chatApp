@@ -85,8 +85,8 @@ public final class IpAcceptanceTest {
             probe.bind(new InetSocketAddress(SERVER, PORT));
         }
         Path project = Path.of("").toAbsolutePath().normalize();
-        Path jar = project.resolve("dist/chat.jar");
-        check(Files.isRegularFile(jar), "应当已经构建 dist/chat.jar");
+        Path jar = project.resolve("dist/qingchat.jar");
+        check(Files.isRegularFile(jar), "应当已经构建 dist/qingchat.jar");
         Path temporaryParent = project.resolve("tmp");
         Files.createDirectories(temporaryParent);
         Path shared = Files.createTempDirectory(temporaryParent, "ip-acceptance-");

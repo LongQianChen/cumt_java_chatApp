@@ -27,14 +27,20 @@ public final class ConfigTest {
                     "默认地址与端口");
             require(defaults.localHost().equals("172.16.1.11"), "默认客户端本地地址");
             require(defaults.profile().equals("default"), "默认 profile");
-            require(!defaults.autoLocal(), "普通客户端默认手动连接");
             AppConfig automatic = AppConfig.parse(new String[]{"client-auto"}, root);
-            require(automatic.mode() == AppConfig.Mode.CLIENT && automatic.autoLocal()
+            require(automatic.mode() == AppConfig.Mode.CLIENT_ACCOUNT
                     && automatic.host().equals(defaults.host()) && automatic.port() == defaults.port(),
-                    "一键客户端使用配置文件中的服务端端点和自动分配模式");
+                    "一键客户端别名进入注册与登录界面");
             require(defaults.dataRoot().equals(root.resolve("data/client")), "资料目录固定在应用目录");
             AppConfig serverDefaults = AppConfig.parse(new String[]{"server"}, root);
             require(serverDefaults.localHost().isEmpty(), "服务端不使用客户端本地地址");
+            AppConfig dashboard = AppConfig.parse(new String[]{"server-ui"}, root);
+            require(dashboard.mode() == AppConfig.Mode.SERVER_UI && dashboard.configFile().equals(server),
+                    "服务端界面使用服务端配置");
+            require(AppConfig.parse(new String[]{"client-account"}, root).mode() == AppConfig.Mode.CLIENT_ACCOUNT,
+                    "注册登录入口使用客户端配置");
+            require(AppConfig.parse(new String[]{"client-demo-c"}, root).mode() == AppConfig.Mode.DEMO_C,
+                    "演示入口选择第三个账号");
             Files.writeString(client, "# 中文配置\nlocalHost=172.16.1.12\nhost=172.16.1.10\nport=5000\n",
                     StandardCharsets.UTF_8);
             require(AppConfig.parse(new String[]{"client"}, root).localHost().equals("172.16.1.12"),
@@ -65,6 +71,8 @@ public final class ConfigTest {
             expectInvalid(root, "server", "--profile", "demo");
             expectInvalid(root, "client-auto", "--profile", "demo");
             expectInvalid(root, "client-auto", "--local-host", "172.16.1.12");
+            expectInvalid(root, "client-account", "--profile", "demo");
+            expectInvalid(root, "client-demo-a", "--local-host", "172.16.1.12");
             expectInvalid(root, "client", "--host", "127.0.0.1", "--host", "127.0.0.2");
             expectInvalid(root, "client", "--unknown", "value");
             expectInvalid(root, "client", "--port");

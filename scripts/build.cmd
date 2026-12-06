@@ -53,9 +53,9 @@ for /r "%ROOT%\src\main\java" %%F in (*.java) do (
 )
 "%JAVAC%" -J-Dfile.encoding=UTF-8 --release 17 -encoding UTF-8 -d "build\main" @"%TASK_TMP%\sources.args"
 if errorlevel 1 goto failure
-"%JAR%" --create --file "dist\chat.jar" --main-class cn.edu.course.chat.Main -C "build\main" .
+"%JAR%" --create --file "dist\qingchat.jar" --main-class cn.edu.course.chat.Main -C "build\main" .
 if errorlevel 1 goto failure
-echo Build succeeded: %ROOT%\dist\chat.jar
+echo Build succeeded: %ROOT%\dist\qingchat.jar
 if "%MODE%"=="--test" (
     if not exist "build\test" mkdir "build\test"
     type nul > "%TASK_TMP%\tests.args"

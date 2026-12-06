@@ -1,18 +1,23 @@
 package cn.edu.course.chat;
 
 import cn.edu.course.chat.client.HistoryStore;
+import cn.edu.course.chat.client.AccountFrame;
+import cn.edu.course.chat.client.LocalAccounts;
 import cn.edu.course.chat.client.MainFrame;
 import cn.edu.course.chat.common.AppConfig;
 import cn.edu.course.chat.common.Frame;
 import cn.edu.course.chat.server.ChatServer;
+import cn.edu.course.chat.server.ServerFrame;
 
 import javax.swing.SwingUtilities;
 import java.awt.GraphicsEnvironment;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.reflect.InvocationTargetException;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -32,10 +37,14 @@ public final class Main {
             if (config.developmentLoopback()) {
                 System.out.println("开发回环自测模式：已明确选择回环地址，指定 IP 验收仍需单独执行");
             }
-            if (config.mode() == AppConfig.Mode.SERVER) {
-                runServer(config);
-            } else {
-                runClient(config);
+            switch (config.mode()) {
+                case SERVER -> runServer(config);
+                case SERVER_UI -> ServerFrame.open(config.host(), config.port());
+                case CLIENT -> runClient(config);
+                case CLIENT_ACCOUNT -> openAccounts(config);
+                case DEMO_A -> launchDemo(config, 0);
+                case DEMO_B -> launchDemo(config, 1);
+                case DEMO_C -> launchDemo(config, 2);
             }
         } catch (Exception failure) {
             Throwable cause = failure;
@@ -67,9 +76,49 @@ public final class Main {
     }
 
     private static void runClient(AppConfig config) throws Exception {
+        requireDesktop();
+        openClient(config, null);
+    }
+
+    private static void openAccounts(AppConfig config) {
+        requireDesktop();
+        LocalAccounts accounts = new LocalAccounts(config.applicationRoot());
+        SwingUtilities.invokeLater(() -> new AccountFrame(accounts, session -> openAccountSession(config, session))
+                .setVisible(true));
+    }
+
+    private static void launchDemo(AppConfig config, int index) throws Exception {
+        requireDesktop();
+        String name = LocalAccounts.DEMO_NAMES.get(index);
+        LocalAccounts accounts = new LocalAccounts(config.applicationRoot());
+        try {
+            openAccountSession(config, accounts.login(name));
+        } catch (Exception failure) {
+            SwingUtilities.invokeAndWait(() -> AccountFrame.showLaunchError(name, failure));
+            throw failure;
+        }
+    }
+
+    private static void requireDesktop() {
         if (GraphicsEnvironment.isHeadless()) {
             throw new IllegalStateException("客户端需要桌面图形环境");
         }
+    }
+
+    private static void openAccountSession(AppConfig config, LocalAccounts.Session account) throws Exception {
+        try {
+            openClient(config, account);
+        } catch (Exception | Error failure) {
+            try {
+                account.close();
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private static void openClient(AppConfig config, LocalAccounts.Session account) throws Exception {
         AtomicReference<MainFrame> frameReference = new AtomicReference<>();
         AtomicReference<String> latestStatus = new AtomicReference<>("记录尚未写入");
         Consumer<String> statusListener = status -> {
@@ -79,9 +128,16 @@ public final class Main {
                 frame.publishHistoryStatus(status);
             }
         };
-        ClientSession session = config.autoLocal()
-                ? allocateClient(config, statusListener)
-                : new ClientSession(config.localHost(), "", new HistoryStore(config.dataRoot(), config.profile(), statusListener));
+        ClientSession session;
+        if (account != null) {
+            Path historyRoot = config.applicationRoot().resolve("data/im/client");
+            session = new ClientSession(account.localHost(), account.name(),
+                    new HistoryStore(historyRoot, account.profile(), statusListener));
+        } else {
+            session = new ClientSession(config.localHost(), "",
+                    new HistoryStore(config.dataRoot(), config.profile(), statusListener));
+        }
+        boolean automatic = account != null;
         HistoryStore store = session.store();
         boolean opened = false;
         try {
@@ -89,7 +145,7 @@ public final class Main {
             System.out.println("服务端目标：" + config.host() + ":" + config.port());
             System.out.println("客户端资料目录：" + store.directory());
             List<Frame> history = store.load().get();
-            if (config.autoLocal()) {
+            if (automatic) {
                 store.checkIdentity(config.host(), config.port(), session.nickname()).get();
             }
             SwingUtilities.invokeAndWait(() -> {
@@ -97,8 +153,16 @@ public final class Main {
                 frameReference.set(frame);
                 frame.showHistory(history);
                 frame.setHistoryStatus(latestStatus.get());
+                if (account != null) {
+                    frame.addWindowListener(new WindowAdapter() {
+                        @Override
+                        public void windowClosed(WindowEvent event) {
+                            new Thread(() -> releaseAccount(account), "chat-account-release").start();
+                        }
+                    });
+                }
                 frame.setVisible(true);
-                if (config.autoLocal()) {
+                if (automatic) {
                     frame.connectWithAssignedParameters();
                 }
             });
@@ -110,26 +174,12 @@ public final class Main {
         }
     }
 
-    private static ClientSession allocateClient(AppConfig config, Consumer<String> status) throws Exception {
-        boolean hasConfiguredAddress = false;
-        for (int suffix = 11; suffix <= 20; suffix++) {
-            String localHost = "172.16.1." + suffix;
-            NetworkInterface network = NetworkInterface.getByInetAddress(InetAddress.getByName(localHost));
-            if (network == null || !network.isUp()) {
-                continue;
-            }
-            hasConfiguredAddress = true;
-            try {
-                // 同一个地址使用同一个资料锁，多个进程同时启动时只能有一个获得该地址。
-                HistoryStore store = new HistoryStore(config.dataRoot(), "auto-" + suffix, status);
-                return new ClientSession(localHost, "客户端" + suffix, store);
-            } catch (HistoryStore.ProfileInUseException occupied) {
-                // 当前窗口持有该地址的资料锁，继续检查下一个地址。
-            }
+    private static void releaseAccount(LocalAccounts.Session account) {
+        try {
+            account.close();
+        } catch (IOException failure) {
+            System.err.println("释放账号失败：" + failure.getMessage());
         }
-        throw new IllegalStateException(hasConfiguredAddress
-                ? "已配置的客户端地址均在使用，请关闭一个客户端窗口后重试"
-                : "未找到已配置且启用的客户端 IPv4 地址（172.16.1.11～172.16.1.20）");
     }
 
     private record ClientSession(String localHost, String nickname, HistoryStore store) {
