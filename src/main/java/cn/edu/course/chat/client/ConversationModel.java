@@ -29,12 +29,17 @@ public final class ConversationModel {
     }
 
     public void select(String key) {
+        ensureConversation(key);
+        active = key;
+        conversations.get(key).unread = 0;
+    }
+
+    public void ensureConversation(String key) {
         Objects.requireNonNull(key, "会话不能为空");
         if (key.isEmpty()) {
             throw new IllegalArgumentException("会话不能为空");
         }
-        active = key;
-        conversations.computeIfAbsent(key, ignored -> new Conversation()).unread = 0;
+        conversations.computeIfAbsent(key, ignored -> new Conversation());
     }
 
     public void receive(Frame frame, String ownNickname, boolean historical) {

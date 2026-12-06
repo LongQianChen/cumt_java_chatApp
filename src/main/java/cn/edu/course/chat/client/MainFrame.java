@@ -19,16 +19,22 @@ import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
+import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import javax.swing.WindowConstants;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultHighlighter;
+import javax.swing.text.AbstractDocument;
+import javax.swing.text.AttributeSet;
+import javax.swing.text.DocumentFilter;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -39,6 +45,8 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
@@ -65,9 +73,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -88,6 +98,12 @@ public final class MainFrame extends JFrame {
     private static final DefaultHighlighter.DefaultHighlightPainter MATCH_PAINT =
             new DefaultHighlighter.DefaultHighlightPainter(new Color(0xFFD882));
     private final HistoryStore store;
+    private final LocalAccounts accounts;
+    private final ClientPreferences preferences;
+    private final Set<String> friends = new TreeSet<>();
+    private final Set<String> pinned = new HashSet<>();
+    private final Map<String, String> drafts = new LinkedHashMap<>();
+    private final Timer draftTimer = new Timer(500, event -> savePreferences());
     private final ConversationModel model = new ConversationModel();
     private final ExecutorService cleanup = Executors.newSingleThreadExecutor(runnable ->
             new Thread(runnable, "chat-window-cleanup"));
@@ -109,6 +125,10 @@ public final class MainFrame extends JFrame {
     private final DefaultListModel<String> onlineItems = new DefaultListModel<>();
     private final JList<String> conversationList = new JList<>(conversationItems);
     private final JList<String> onlineList = new JList<>(onlineItems);
+    private final DefaultListModel<String> friendItems = new DefaultListModel<>();
+    private final JList<String> friendList = new JList<>(friendItems);
+    private final JButton addFriendButton = ChatPalette.button("添加好友", false);
+    private final JButton removeFriendButton = ChatPalette.button("删除好友", false);
     private final TranscriptArea messagesArea = new TranscriptArea();
     private final JTextArea inputArea = new JTextArea(4, 30);
     private final JTextArea pendingArea = new JTextArea(2, 30);
@@ -143,11 +163,28 @@ public final class MainFrame extends JFrame {
     private boolean composing;
     private long lastCompositionCommit;
     private boolean rebuildingConversations;
+    private boolean changingDraft;
+    private boolean readingAccounts;
+    private boolean preferencesDirty;
+    private boolean preferencesSaving;
 
     public MainFrame(String localHost, String host, int port, String nickname, HistoryStore store) {
-        super("局域网聊天 · " + store.directory().getFileName());
+        this(localHost, host, port, nickname, store, null, null, ClientPreferences.State.empty());
+    }
+
+    public MainFrame(String localHost, String host, int port, String nickname, HistoryStore store,
+                     LocalAccounts accounts, ClientPreferences preferences, ClientPreferences.State saved) {
+        super(nickname.isEmpty() ? "青聊" : "青聊 · " + nickname);
         requireEdt();
         this.store = store;
+        this.accounts = accounts;
+        this.preferences = preferences;
+        friends.addAll(saved.friends());
+        pinned.addAll(saved.pinned());
+        drafts.putAll(saved.drafts());
+        pinned.forEach(model::ensureConversation);
+        drafts.keySet().forEach(model::ensureConversation);
+        draftTimer.setRepeats(false);
         localHostField = new JTextField(localHost, 13);
         hostField = new JTextField(host, 13);
         portField = new JTextField(Integer.toString(port), 5);
@@ -160,11 +197,14 @@ public final class MainFrame extends JFrame {
         nicknameField.getAccessibleContext().setAccessibleName("昵称");
         conversationList.getAccessibleContext().setAccessibleName("会话列表");
         onlineList.getAccessibleContext().setAccessibleName("在线用户列表");
+        friendList.getAccessibleContext().setAccessibleName("好友列表");
         messagesArea.getAccessibleContext().setAccessibleName("聊天记录");
         inputArea.getAccessibleContext().setAccessibleName("消息输入");
         pendingArea.getAccessibleContext().setAccessibleName("未确认消息");
         buildWindow();
+        inputArea.setText(drafts.getOrDefault(model.active(), ""));
         wireActions();
+        rebuildFriends();
         refreshControls();
     }
 
@@ -205,16 +245,36 @@ public final class MainFrame extends JFrame {
         sessionsPanel.add(ChatPalette.scroll(conversationList, PANEL), BorderLayout.CENTER);
 
         JPanel contactsPanel = ChatPalette.panel(new BorderLayout(), WHITE);
-        contactsPanel.setPreferredSize(new Dimension(174, 0));
+        contactsPanel.setPreferredSize(new Dimension(accounts == null ? 174 : 220, 0));
         contactsPanel.setBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, LINE));
         onlineTitle.setFont(ChatPalette.font(13, true));
         onlineTitle.setForeground(TEXT);
         onlineTitle.setBorder(BorderFactory.createEmptyBorder(20, 14, 10, 12));
-        contactsPanel.add(onlineTitle, BorderLayout.NORTH);
-        contactsPanel.add(ChatPalette.scroll(onlineList, WHITE), BorderLayout.CENTER);
+        JPanel onlinePanel = ChatPalette.panel(new BorderLayout(), WHITE);
+        onlinePanel.add(onlineTitle, BorderLayout.NORTH);
+        onlinePanel.add(ChatPalette.scroll(onlineList, WHITE), BorderLayout.CENTER);
         JLabel contactTip = label("双击用户发起私聊", 11, false, MUTED);
         contactTip.setBorder(BorderFactory.createEmptyBorder(6, 12, 12, 8));
-        contactsPanel.add(contactTip, BorderLayout.SOUTH);
+        onlinePanel.add(contactTip, BorderLayout.SOUTH);
+        if (accounts == null) {
+            contactsPanel.add(onlinePanel, BorderLayout.CENTER);
+        } else {
+            friendList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+            friendList.setCellRenderer(new ChatCell(false));
+            friendList.setFixedCellHeight(42);
+            JPanel friendPanel = ChatPalette.panel(new BorderLayout(), WHITE);
+            friendPanel.add(ChatPalette.scroll(friendList, WHITE), BorderLayout.CENTER);
+            JPanel actions = ChatPalette.panel(new GridLayout(0, 1, 0, 4), WHITE);
+            actions.setBorder(BorderFactory.createEmptyBorder(5, 8, 8, 8));
+            actions.add(removeFriendButton);
+            friendPanel.add(actions, BorderLayout.SOUTH);
+            JTabbedPane tabs = new JTabbedPane();
+            tabs.setFont(ChatPalette.font(13, true));
+            tabs.addTab("好友", friendPanel);
+            tabs.addTab("在线用户", onlinePanel);
+            contactsPanel.add(addFriendButton, BorderLayout.NORTH);
+            contactsPanel.add(tabs, BorderLayout.CENTER);
+        }
 
         inputArea.setLineWrap(true);
         inputArea.setWrapStyleWord(true);
@@ -282,7 +342,7 @@ public final class MainFrame extends JFrame {
         header.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, LINE));
         JPanel brand = ChatPalette.panel(new FlowLayout(FlowLayout.LEFT, 10, 9), WHITE);
         brand.add(new JLabel(new Avatar("聊", ACCENT, 30)));
-        brand.add(label("局域网聊天", 17, true, TEXT));
+        brand.add(label("青聊", 17, true, TEXT));
         JPanel identity = ChatPalette.panel(new FlowLayout(FlowLayout.RIGHT, 10, 8), WHITE);
         userLabel.setFont(ChatPalette.font(13, true));
         userLabel.setForeground(TEXT);
@@ -355,6 +415,23 @@ public final class MainFrame extends JFrame {
         emojiButton.addActionListener(event -> showEmojiPicker());
         onTextChange(sessionQuery, this::rebuildConversationList);
         onTextChange(messageQuery, () -> updateMatches(true));
+        if (preferences != null) {
+            installDraftLimit();
+            onDocumentChange(inputArea.getDocument(), this::draftChanged);
+            installConversationMenu();
+            addFriendButton.addActionListener(event -> showFriendPicker());
+            removeFriendButton.addActionListener(event -> removeSelectedFriend());
+            friendList.addListSelectionListener(event -> refreshControls());
+            friendList.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent event) {
+                    String friend = clickedItem(friendList, event);
+                    if (event.getClickCount() == 2 && friend != null) {
+                        selectConversation(friend);
+                    }
+                }
+            });
+        }
         nextMatch.addActionListener(event -> stepMatch());
         messageQuery.addActionListener(event -> stepMatch());
         installTranscriptMenu();
@@ -387,10 +464,7 @@ public final class MainFrame extends JFrame {
         conversationList.addListSelectionListener(event -> {
             if (!event.getValueIsAdjusting() && !rebuildingConversations
                     && conversationList.getSelectedValue() != null) {
-                model.select(conversationList.getSelectedValue());
-                renderConversation();
-                conversationList.repaint();
-                refreshControls();
+                selectConversation(conversationList.getSelectedValue());
             }
         });
         onlineList.addMouseListener(new MouseAdapter() {
@@ -399,9 +473,7 @@ public final class MainFrame extends JFrame {
                 if (event.getClickCount() == 2) {
                     String nickname = onlineList.getSelectedValue();
                     if (nickname != null && !nickname.equals(ownNickname)) {
-                        model.select(nickname);
-                        rebuildConversationList();
-                        renderConversation();
+                        selectConversation(nickname);
                         refreshControls();
                         inputArea.requestFocusInWindow();
                     }
@@ -417,7 +489,11 @@ public final class MainFrame extends JFrame {
     }
 
     private static void onTextChange(JTextField field, Runnable update) {
-        field.getDocument().addDocumentListener(new DocumentListener() {
+        onDocumentChange(field.getDocument(), update);
+    }
+
+    private static void onDocumentChange(javax.swing.text.Document document, Runnable update) {
+        document.addDocumentListener(new DocumentListener() {
             @Override
             public void insertUpdate(DocumentEvent event) {
                 update.run();
@@ -432,6 +508,209 @@ public final class MainFrame extends JFrame {
             public void changedUpdate(DocumentEvent event) {
                 update.run();
             }
+        });
+    }
+
+    private static String clickedItem(JList<String> list, MouseEvent event) {
+        Point point = event.getPoint();
+        int row = list.locationToIndex(point);
+        Rectangle bounds = row < 0 ? null : list.getCellBounds(row, row);
+        return bounds != null && bounds.contains(point) ? list.getModel().getElementAt(row) : null;
+    }
+
+    private void rebuildFriends() {
+        String selected = friendList.getSelectedValue();
+        friendItems.clear();
+        friends.forEach(friendItems::addElement);
+        if (selected != null) {
+            friendList.setSelectedValue(selected, true);
+        }
+    }
+
+    private void showFriendPicker() {
+        readingAccounts = true;
+        refreshControls();
+        new SwingWorker<List<LocalAccounts.RegisteredAccount>, Void>() {
+            @Override
+            protected List<LocalAccounts.RegisteredAccount> doInBackground() throws IOException {
+                return accounts.registeredAccounts();
+            }
+
+            @Override
+            protected void done() {
+                readingAccounts = false;
+                if (closing) {
+                    return;
+                }
+                refreshControls();
+                try {
+                    List<String> candidates = get().stream().map(LocalAccounts.RegisteredAccount::name)
+                            .filter(name -> !name.equals(ownNickname) && !friends.contains(name)).toList();
+                    if (candidates.isEmpty()) {
+                        feedback("当前没有可添加的账号", false);
+                        return;
+                    }
+                    JList<String> choices = new JList<>(candidates.toArray(String[]::new));
+                    choices.getAccessibleContext().setAccessibleName("可添加账号");
+                    choices.setCellRenderer(new ChatCell(false));
+                    choices.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+                    choices.setSelectedIndex(0);
+                    var scroll = ChatPalette.scroll(choices, WHITE);
+                    scroll.setPreferredSize(new Dimension(270, 190));
+                    int answer = JOptionPane.showConfirmDialog(MainFrame.this, scroll, "添加好友",
+                            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+                    if (answer == JOptionPane.OK_OPTION && !closing && choices.getSelectedValue() != null) {
+                        if (friends.size() >= ClientPreferences.MAX_ITEMS) {
+                            feedback("好友列表已满", true);
+                            return;
+                        }
+                        String name = choices.getSelectedValue();
+                        friends.add(name);
+                        rebuildFriends();
+                        friendList.setSelectedValue(name, true);
+                        preferencesChanged();
+                        feedback("已添加好友：" + name, false);
+                    }
+                } catch (ExecutionException failure) {
+                    feedback("读取账号失败：" + errorMessage(failure), true);
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    feedback("读取账号已取消", true);
+                }
+            }
+        }.execute();
+    }
+
+    private void removeSelectedFriend() {
+        String name = friendList.getSelectedValue();
+        if (name != null && JOptionPane.showConfirmDialog(this, "删除好友「" + name + "」？",
+                "删除好友", JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION && !closing) {
+            friends.remove(name);
+            rebuildFriends();
+            preferencesChanged();
+            feedback("已删除好友：" + name, false);
+        }
+    }
+
+    private void installConversationMenu() {
+        conversationList.addMouseListener(new MouseAdapter() {
+            @Override public void mousePressed(MouseEvent event) { showMenu(event); }
+            @Override public void mouseReleased(MouseEvent event) { showMenu(event); }
+
+            private void showMenu(MouseEvent event) {
+                if (!event.isPopupTrigger() || closing) {
+                    return;
+                }
+                String key = clickedItem(conversationList, event);
+                if (key == null || key.equals(ConversationModel.PUBLIC)) {
+                    return;
+                }
+                JPopupMenu menu = new JPopupMenu();
+                JMenuItem toggle = new JMenuItem(pinned.contains(key) ? "取消置顶" : "置顶会话");
+                toggle.addActionListener(action -> {
+                    if (!pinned.remove(key)) {
+                        if (pinned.size() >= ClientPreferences.MAX_ITEMS) {
+                            feedback("已达到可置顶会话数量", true);
+                            return;
+                        }
+                        pinned.add(key);
+                    }
+                    rebuildConversationList();
+                    preferencesChanged();
+                });
+                menu.add(toggle);
+                menu.show(conversationList, event.getX(), event.getY());
+            }
+        });
+    }
+
+    private void selectConversation(String key) {
+        if (!model.active().equals(key)) {
+            model.select(key);
+            changingDraft = true;
+            try {
+                inputArea.setText(drafts.getOrDefault(key, ""));
+                inputArea.setCaretPosition(inputArea.getDocument().getLength());
+            } finally {
+                changingDraft = false;
+            }
+        }
+        renderConversation();
+        rebuildConversationList();
+    }
+
+    private void installDraftLimit() {
+        ((AbstractDocument) inputArea.getDocument()).setDocumentFilter(new DocumentFilter() {
+            @Override
+            public void insertString(FilterBypass bypass, int offset, String text, AttributeSet attributes)
+                    throws BadLocationException {
+                replace(bypass, offset, 0, text, attributes);
+            }
+
+            @Override
+            public void replace(FilterBypass bypass, int offset, int length, String text, AttributeSet attributes)
+                    throws BadLocationException {
+                int added = text == null ? 0 : text.length();
+                if (bypass.getDocument().getLength() - length + added <= ClientPreferences.MAX_DRAFT_CHARS) {
+                    bypass.replace(offset, length, text, attributes);
+                } else {
+                    feedback("草稿已达到长度限制", true);
+                }
+            }
+        });
+    }
+
+    private void draftChanged() {
+        if (changingDraft || closing) {
+            return;
+        }
+        String key = model.active();
+        String text = inputArea.getText();
+        if (text.isEmpty()) {
+            drafts.remove(key);
+        } else {
+            if (!drafts.containsKey(key) && drafts.size() >= ClientPreferences.MAX_ITEMS) {
+                drafts.remove(drafts.keySet().iterator().next());
+            }
+            drafts.put(key, text);
+        }
+        conversationList.repaint();
+        preferencesChanged();
+    }
+
+    private void preferencesChanged() {
+        preferencesDirty = true;
+        draftTimer.restart();
+    }
+
+    private ClientPreferences.State preferencesState() {
+        return new ClientPreferences.State(friends, pinned, drafts);
+    }
+
+    private void savePreferences() {
+        if (!preferencesDirty || preferencesSaving || closing) {
+            return;
+        }
+        ClientPreferences.State snapshot = preferencesState();
+        preferencesDirty = false;
+        preferencesSaving = true;
+        cleanup.execute(() -> {
+            String error = null;
+            try {
+                preferences.save(snapshot);
+            } catch (IOException failure) {
+                error = failure.getMessage();
+            }
+            String failure = error;
+            SwingUtilities.invokeLater(() -> {
+                preferencesSaving = false;
+                if (!closing && failure != null) {
+                    preferencesDirty = true;
+                    feedback("保存会话设置失败：" + failure, true);
+                } else if (!closing && preferencesDirty) {
+                    draftTimer.restart();
+                }
+            });
         });
     }
 
@@ -743,8 +1022,15 @@ public final class MainFrame extends JFrame {
             }
             case ERROR -> {
                 Pending rejected = pending.remove(frame.requestId());
-                if (rejected != null && inputArea.getText().isEmpty()) {
-                    inputArea.setText(rejected.text());
+                if (rejected != null) {
+                    if (rejected.recipient().equals(model.active()) && inputArea.getText().isEmpty()) {
+                        inputArea.setText(rejected.text());
+                    } else if (preferences != null && !rejected.recipient().equals(model.active())
+                            && !drafts.containsKey(rejected.recipient()) && drafts.size() < ClientPreferences.MAX_ITEMS) {
+                        drafts.put(rejected.recipient(), rejected.text());
+                        preferencesChanged();
+                        conversationList.repaint();
+                    }
                 }
                 refreshPending();
                 feedback(errorCode(frame.text()), true);
@@ -799,8 +1085,14 @@ public final class MainFrame extends JFrame {
         emojiButton.setEnabled(!closing);
         inputArea.setEnabled(!closing);
         userLabel.setText(ownNickname);
+        setTitle(ownNickname.isEmpty() ? "青聊" : "青聊 · " + ownNickname);
         stateLabel.setForeground(state == ChatConnection.State.CONNECTED ? ACCENT : MUTED);
         onlineTitle.setText("在线用户 · " + online.size());
+        if (accounts != null) {
+            addFriendButton.setEnabled(!closing && !readingAccounts);
+            removeFriendButton.setEnabled(!closing && friendList.getSelectedValue() != null);
+            friendList.repaint();
+        }
         conversationLabel.setText(model.active().equals("PUBLIC") ? "公共聊天室"
                 : "私聊 · " + model.active() + (online.contains(model.active()) ? "" : "（对方离线）"));
     }
@@ -811,6 +1103,7 @@ public final class MainFrame extends JFrame {
         String query = sessionQuery.getText().strip().toLowerCase(Locale.ROOT);
         model.conversations().stream()
                 .filter(key -> (key.equals("PUBLIC") ? "公共聊天室" : key).toLowerCase(Locale.ROOT).contains(query))
+                .sorted(Comparator.comparingInt(key -> key.equals(ConversationModel.PUBLIC) ? 0 : pinned.contains(key) ? 1 : 2))
                 .forEach(conversationItems::addElement);
         conversationList.setSelectedValue(model.active(), true);
         rebuildingConversations = false;
@@ -952,9 +1245,13 @@ public final class MainFrame extends JFrame {
                     lobby || here ? ACCENT : new Color(0x75877F), conversation ? 32 : 26));
             String name = lobby ? "公共聊天室" : key;
             String state = conversation ? (lobby || here ? "" : "（离线）")
-                    : (key.equals(ownNickname) ? "（自己）" : "");
+                    : (key.equals(ownNickname) ? "（自己）" : here ? "" : "（离线）");
             int unread = conversation ? model.unread(key) : 0;
-            setText(name + state + (unread == 0 ? "" : "  [" + unread + "]"));
+            String marker = conversation && pinned.contains(key) ? " · 置顶" : "";
+            if (conversation && drafts.containsKey(key)) {
+                marker += " · 草稿";
+            }
+            setText(name + state + (unread == 0 ? "" : "  [" + unread + "]") + marker);
             setToolTipText(getText());
             setFont(ChatPalette.font(conversation ? 14 : 13, selected || unread > 0));
             setForeground(selected ? ACCENT : TEXT);
@@ -1018,6 +1315,8 @@ public final class MainFrame extends JFrame {
             return;
         }
         closing = true;
+        draftTimer.stop();
+        ClientPreferences.State finalPreferences = preferences == null ? null : preferencesState();
         synchronized (uiEvents) {
             ++generation;
             uiEvents.clear();
@@ -1031,7 +1330,13 @@ public final class MainFrame extends JFrame {
                         connection.close();
                     }
                 } finally {
-                    store.close();
+                    try {
+                        if (finalPreferences != null) {
+                            preferences.save(finalPreferences);
+                        }
+                    } finally {
+                        store.close();
+                    }
                 }
             } catch (IOException | RuntimeException exception) {
                 SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this,

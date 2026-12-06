@@ -2,6 +2,7 @@ package cn.edu.course.chat;
 
 import cn.edu.course.chat.client.HistoryStore;
 import cn.edu.course.chat.client.AccountFrame;
+import cn.edu.course.chat.client.ClientPreferences;
 import cn.edu.course.chat.client.LocalAccounts;
 import cn.edu.course.chat.client.MainFrame;
 import cn.edu.course.chat.common.AppConfig;
@@ -131,8 +132,12 @@ public final class Main {
             System.out.println("客户端资料目录：" + store.directory());
             List<Frame> history = store.load().get();
             store.checkIdentity(config.host(), config.port(), account.name()).get();
+            LocalAccounts accounts = new LocalAccounts(config.applicationRoot());
+            ClientPreferences preferences = new ClientPreferences(store.directory(), config.applicationRoot().resolve("tmp"));
+            ClientPreferences.State saved = preferences.load();
             SwingUtilities.invokeAndWait(() -> {
-                MainFrame frame = new MainFrame(account.localHost(), config.host(), config.port(), account.name(), store);
+                MainFrame frame = new MainFrame(account.localHost(), config.host(), config.port(), account.name(), store,
+                        accounts, preferences, saved);
                 frameReference.set(frame);
                 frame.showHistory(history);
                 frame.setHistoryStatus(latestStatus.get());

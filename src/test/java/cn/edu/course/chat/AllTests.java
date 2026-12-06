@@ -15,6 +15,7 @@ public final class AllTests {
         ServerTest.run();
         ConnectionTest.run();
         HistoryTest.run();
+        ClientPreferencesTest.run();
         ConfigTest.run();
         System.out.printf("纯 Java 自动测试全部通过，耗时 %.3f 秒%n",
                 (System.nanoTime() - started) / 1_000_000_000.0);
