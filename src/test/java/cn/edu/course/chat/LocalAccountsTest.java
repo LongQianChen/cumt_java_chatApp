@@ -146,7 +146,7 @@ public final class LocalAccountsTest {
         Process holder = childProcess(root, "hold", "11");
         try {
             waitForHolder(root, holder);
-            try (var session = accounts.login("晨曦")) {
+            try (var session = accounts.login("凯尔希")) {
                 require(session.preferredHost().equals("172.16.1.11") && session.profile().equals("account-11"),
                         "临时地址不得改写首选地址或资料目录");
                 require(session.localHost().equals("172.16.1.16"), "首选地址被占用时须优先使用未分配的空闲地址");
@@ -165,7 +165,7 @@ public final class LocalAccountsTest {
             Files.createFile(root.resolve("lease-release"));
             require(await(holder) == 0, "地址锁进程须正常结束：" + output(holder));
         }
-        try (var session = accounts.login("晨曦")) {
+        try (var session = accounts.login("凯尔希")) {
             require(session.localHost().equals("172.16.1.11"), "下一次登录须恢复使用已释放的首选地址");
         }
     }
@@ -173,7 +173,7 @@ public final class LocalAccountsTest {
     private static void verifyCapacityAndRejection(Path root) throws IOException {
         LocalAccounts accounts = new LocalAccounts(root);
         expectAccountRejection(() -> accounts.login("陌生人"), "尚未注册");
-        expectAccountRejection(() -> accounts.register("晨曦"), "已注册");
+        expectAccountRejection(() -> accounts.register("凯尔希"), "已注册");
         for (String invalid : new String[]{"PUBLIC", " ", "甲/乙"}) {
             try (var ignored = accounts.register(invalid)) {
                 throw new AssertionError("非法名字须拒绝注册：" + invalid);
@@ -192,20 +192,20 @@ public final class LocalAccountsTest {
 
     private static void verifyActiveAddressLimit(Path root, Set<Integer> configured) throws Exception {
         LocalAccounts accounts = new LocalAccounts(root);
-        try (var initial = accounts.login("晨曦")) {
+        try (var initial = accounts.login("凯尔希")) {
             require(initial.localHost().endsWith(".11"), "应先初始化地址锁目录");
         }
         String addresses = configured.stream().sorted().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
         Process holder = childProcess(root, "hold", addresses);
         try {
             waitForHolder(root, holder);
-            expectAccountRejection(() -> accounts.login("林间"), "没有可用的客户端 IP");
+            expectAccountRejection(() -> accounts.login("丰川祥子"), "没有可用的客户端 IP");
         } finally {
             Files.createFile(root.resolve("lease-release"));
             require(await(holder) == 0, "地址锁进程须正常结束：" + output(holder));
         }
-        try (var reopened = accounts.login("林间")) {
-            require(reopened.name().equals("林间"), "地址释放后借用者可以登录");
+        try (var reopened = accounts.login("丰川祥子")) {
+            require(reopened.name().equals("丰川祥子"), "地址释放后借用者可以登录");
         }
         System.out.println("真实文件锁占满当前地址池时明确拒绝，释放后恢复登录");
     }

@@ -22,7 +22,7 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 public final class LocalAccounts {
-    public static final List<String> DEMO_NAMES = List.of("晨曦", "林间", "星河");
+    public static final List<String> DEMO_NAMES = List.of("凯尔希", "丰川祥子", "莫菲斯");
 
     private static final String ADDRESS_PREFIX = "172.16.1.";
     private static final List<Integer> ADDRESS_SUFFIXES = IntStream.rangeClosed(11, 20).boxed().toList();

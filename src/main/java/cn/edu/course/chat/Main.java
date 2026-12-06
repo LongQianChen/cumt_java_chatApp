@@ -40,7 +40,6 @@ public final class Main {
             switch (config.mode()) {
                 case SERVER -> runServer(config);
                 case SERVER_UI -> ServerFrame.open(config.host(), config.port());
-                case CLIENT -> runClient(config);
                 case CLIENT_ACCOUNT -> openAccounts(config);
                 case DEMO_A -> launchDemo(config, 0);
                 case DEMO_B -> launchDemo(config, 1);
@@ -73,11 +72,6 @@ public final class Main {
                 }
             }
         }
-    }
-
-    private static void runClient(AppConfig config) throws Exception {
-        requireDesktop();
-        openClient(config, null);
     }
 
     private static void openAccounts(AppConfig config) {
@@ -128,43 +122,28 @@ public final class Main {
                 frame.publishHistoryStatus(status);
             }
         };
-        ClientSession session;
-        if (account != null) {
-            Path historyRoot = config.applicationRoot().resolve("data/im/client");
-            session = new ClientSession(account.localHost(), account.name(),
-                    new HistoryStore(historyRoot, account.profile(), statusListener));
-        } else {
-            session = new ClientSession(config.localHost(), "",
-                    new HistoryStore(config.dataRoot(), config.profile(), statusListener));
-        }
-        boolean automatic = account != null;
-        HistoryStore store = session.store();
+        Path historyRoot = config.applicationRoot().resolve("data/im/client");
+        HistoryStore store = new HistoryStore(historyRoot, account.profile(), statusListener);
         boolean opened = false;
         try {
-            System.out.println("客户端本地所选地址：" + session.localHost() + ":0（连接时由系统分配端口）");
+            System.out.println("客户端本地所选地址：" + account.localHost() + ":0（连接时由系统分配端口）");
             System.out.println("服务端目标：" + config.host() + ":" + config.port());
             System.out.println("客户端资料目录：" + store.directory());
             List<Frame> history = store.load().get();
-            if (automatic) {
-                store.checkIdentity(config.host(), config.port(), session.nickname()).get();
-            }
+            store.checkIdentity(config.host(), config.port(), account.name()).get();
             SwingUtilities.invokeAndWait(() -> {
-                MainFrame frame = new MainFrame(session.localHost(), config.host(), config.port(), session.nickname(), store);
+                MainFrame frame = new MainFrame(account.localHost(), config.host(), config.port(), account.name(), store);
                 frameReference.set(frame);
                 frame.showHistory(history);
                 frame.setHistoryStatus(latestStatus.get());
-                if (account != null) {
-                    frame.addWindowListener(new WindowAdapter() {
-                        @Override
-                        public void windowClosed(WindowEvent event) {
-                            new Thread(() -> releaseAccount(account), "chat-account-release").start();
-                        }
-                    });
-                }
+                frame.addWindowListener(new WindowAdapter() {
+                    @Override
+                    public void windowClosed(WindowEvent event) {
+                        new Thread(() -> releaseAccount(account), "chat-account-release").start();
+                    }
+                });
                 frame.setVisible(true);
-                if (automatic) {
-                    frame.connectWithAssignedParameters();
-                }
+                frame.connectWithAssignedParameters();
             });
             opened = true;
         } finally {
@@ -182,6 +161,4 @@ public final class Main {
         }
     }
 
-    private record ClientSession(String localHost, String nickname, HistoryStore store) {
-    }
 }

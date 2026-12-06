@@ -11,20 +11,17 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
-public record AppConfig(Mode mode, String localHost, String host, int port, String profile,
-                        Path applicationRoot, Path configFile) {
+public record AppConfig(Mode mode, String host, int port, Path applicationRoot, Path configFile) {
     public enum Mode {
-        SERVER, SERVER_UI, CLIENT, CLIENT_ACCOUNT, DEMO_A, DEMO_B, DEMO_C;
+        SERVER, SERVER_UI, CLIENT_ACCOUNT, DEMO_A, DEMO_B, DEMO_C;
 
         public boolean server() {
             return this == SERVER || this == SERVER_UI;
         }
     }
 
-    private static final Set<String> SERVER_PROPERTY_KEYS = Set.of("host", "port");
-    private static final Set<String> CLIENT_PROPERTY_KEYS = Set.of("localHost", "host", "port");
-    private static final Set<String> ARGUMENT_KEYS =
-            Set.of("--config", "--local-host", "--host", "--port", "--profile");
+    private static final Set<String> PROPERTY_KEYS = Set.of("host", "port");
+    private static final Set<String> ARGUMENT_KEYS = Set.of("--config", "--host", "--port");
 
     public static AppConfig parse(String[] arguments) throws IOException {
         return parse(arguments, locateApplicationRoot());
@@ -37,14 +34,13 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
         Mode mode = switch (arguments[0]) {
             case "server" -> Mode.SERVER;
             case "server-ui" -> Mode.SERVER_UI;
-            case "client" -> Mode.CLIENT;
-            case "client-account", "client-auto" -> Mode.CLIENT_ACCOUNT;
+            case "client-account" -> Mode.CLIENT_ACCOUNT;
             case "client-demo-a" -> Mode.DEMO_A;
             case "client-demo-b" -> Mode.DEMO_B;
             case "client-demo-c" -> Mode.DEMO_C;
             default -> throw new IllegalArgumentException("未知启动模式。" + usage());
         };
-        if (!mode.server() && mode != Mode.CLIENT && arguments.length != 1) {
+        if (!mode.server() && arguments.length != 1) {
             throw new IllegalArgumentException("该客户端入口使用项目配置，无需提供参数");
         }
         Map<String, String> options = new LinkedHashMap<>();
@@ -52,9 +48,6 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
             String key = arguments[index];
             if (!ARGUMENT_KEYS.contains(key)) {
                 throw new IllegalArgumentException("未知参数：" + key);
-            }
-            if (mode.server() && (key.equals("--profile") || key.equals("--local-host"))) {
-                throw new IllegalArgumentException(arguments[0] + " 不接受 " + key);
             }
             if (index + 1 >= arguments.length || arguments[index + 1].startsWith("--")
                     || arguments[index + 1].isBlank()) {
@@ -84,16 +77,10 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
         try (Reader reader = Files.newBufferedReader(configFile, StandardCharsets.UTF_8)) {
             properties.load(reader);
         }
-        Set<String> propertyKeys = mode.server() ? SERVER_PROPERTY_KEYS : CLIENT_PROPERTY_KEYS;
         for (String key : properties.stringPropertyNames()) {
-            if (!propertyKeys.contains(key)) {
+            if (!PROPERTY_KEYS.contains(key)) {
                 throw new IllegalArgumentException("未知配置键：" + key);
             }
-        }
-        String localHost = "";
-        if (mode == Mode.CLIENT) {
-            localHost = options.getOrDefault("--local-host", properties.getProperty("localHost", "172.16.1.11"));
-            Validation.host(localHost);
         }
         String host = options.getOrDefault("--host", properties.getProperty("host", "172.16.1.10"));
         Validation.host(host);
@@ -103,17 +90,11 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
         }
         int port = Integer.parseInt(portValue);
         Validation.port(port);
-        String profile = mode == Mode.CLIENT
-                ? Validation.profile(options.getOrDefault("--profile", "default")) : "";
-        return new AppConfig(mode, localHost, host, port, profile, applicationRoot, configFile);
-    }
-
-    public Path dataRoot() {
-        return applicationRoot.resolve("data").resolve("client");
+        return new AppConfig(mode, host, port, applicationRoot, configFile);
     }
 
     public boolean developmentLoopback() {
-        return host.startsWith("127.") || localHost.startsWith("127.");
+        return host.startsWith("127.");
     }
 
     public static Path locateApplicationRoot() {
@@ -137,8 +118,7 @@ public record AppConfig(Mode mode, String localHost, String host, int port, Stri
     }
 
     public static String usage() {
-        return "用法：java -jar dist/qingchat.jar server|client [--config 路径] [--host IPv4]"
-                + " [--port 端口] [client 模式：--local-host 本地IPv4 --profile 资料名称]"
-                + "；桌面入口：server-ui、client-account、client-demo-a、client-demo-b、client-demo-c";
+        return "用法：java -jar dist/qingchat.jar server|server-ui [--config 路径] [--host IPv4] [--port 端口]"
+                + "；客户端入口：client-account、client-demo-a、client-demo-b、client-demo-c";
     }
 }

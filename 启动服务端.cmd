@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-call "%~dp0scripts\start-server.cmd" --ui
+call "%~dp0scripts\run.cmd" server-ui
 set "LAUNCH_EXIT=%errorlevel%"
 if not "%LAUNCH_EXIT%"=="0" pause
 exit /b %LAUNCH_EXIT%
